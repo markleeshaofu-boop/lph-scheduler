@@ -1,0 +1,2886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>LPH Catering — Delivery Scheduler (Prototype)</title>
+<!-- PDF.js — used by the "Upload Order PDF" feature to extract text client-side -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+  if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  }
+</script>
+<!-- Tesseract.js — used by the JPG/PNG OCR fallback (English + Simplified Chinese)
+     Language models (~33 MB for chi_sim) are downloaded lazily on first use,
+     then cached by the browser for subsequent uploads. -->
+<script src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --border: #e3e5ea;
+    --text: #1e2230;
+    --muted: #6b7280;
+    --primary: #c8102e;       /* LPH red */
+    --primary-dark: #9d0c24;
+    --east: #2563eb;
+    --west: #16a34a;
+    --central: #f59e0b;
+    --north: #8b5cf6;
+    --south: #ec4899;
+    --setup: rgba(200,16,46,0.18);
+    --serve: rgba(200,16,46,0.65);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+  }
+  header {
+    background: var(--primary);
+    color: white;
+    padding: 14px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+  }
+  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header .subtitle { font-size: 12px; opacity: 0.85; }
+  header .actions button {
+    background: white;
+    color: var(--primary);
+    border: none;
+    padding: 8px 14px;
+    border-radius: 6px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-left: 8px;
+  }
+  header .actions button:hover { background: #ffe5ea; }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 380px 1fr;
+    gap: 14px;
+    padding: 14px;
+    height: calc(100vh - 68px);
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .panel-header {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    background: #fafbfc;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .panel-body {
+    overflow-y: auto;
+    padding: 10px;
+    flex: 1;
+  }
+
+  /* Order cards */
+  .order-card {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    background: white;
+    cursor: grab;
+    transition: box-shadow 0.15s;
+    border-left: 4px solid #999;
+  }
+  .order-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+  .order-card.dragging { opacity: 0.5; }
+  .order-card.assigned { background: #f3f4f6; opacity: 0.75; }
+  .order-card.region-East { border-left-color: var(--east); }
+  .order-card.region-West { border-left-color: var(--west); }
+  .order-card.region-Central { border-left-color: var(--central); }
+  .order-card.region-North { border-left-color: var(--north); }
+  .order-card.region-South { border-left-color: var(--south); }
+
+  .order-time {
+    font-weight: 700;
+    font-size: 14px;
+    margin-right: 6px;
+  }
+  .order-tag {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    margin-right: 4px;
+    text-transform: uppercase;
+  }
+  .tag-buffet { background: #fee2e2; color: #b91c1c; }
+  .tag-bento  { background: #dbeafe; color: #1e40af; }
+  .tag-packet { background: #d1fae5; color: #065f46; }
+  .tag-tray   { background: #ede9fe; color: #5b21b6; }
+  .order-meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .order-pax { font-weight: 600; color: var(--text); }
+  .region-pill {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 10px;
+    font-size: 10px;
+    color: white;
+    font-weight: 600;
+  }
+  .region-East    { background: var(--east); }
+  .region-West    { background: var(--west); }
+  .region-Central { background: var(--central); }
+  .region-North   { background: var(--north); }
+  .region-South   { background: var(--south); }
+
+  /* Canteen + halal badges */
+  .canteen-pill {
+    display: inline-block;
+    background: #fde68a; color: #78350f;
+    padding: 1px 6px; border-radius: 10px;
+    font-size: 10px; font-weight: 600;
+    margin-left: 4px;
+  }
+  .halal-pill {
+    display: inline-block;
+    background: #10b981; color: white;
+    padding: 1px 6px; border-radius: 10px;
+    font-size: 10px; font-weight: 700;
+    margin-left: 4px;
+  }
+  .order-card.is-canteen {
+    background: #fffbeb;
+    border-style: dashed;
+  }
+
+  /* Filter bar */
+  .filter-bar {
+    display: flex;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    background: #fafbfc;
+    flex-wrap: wrap;
+  }
+  .filter-bar button {
+    border: 1px solid var(--border);
+    background: white;
+    padding: 4px 10px;
+    border-radius: 14px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .filter-bar button.active {
+    background: var(--primary);
+    color: white;
+    border-color: var(--primary);
+  }
+
+  /* Schedule (right panel) */
+  .schedule {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .schedule-toolbar {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: #fafbfc;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .schedule-toolbar input, .schedule-toolbar button {
+    padding: 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  .schedule-toolbar button {
+    background: var(--primary);
+    color: white;
+    border-color: var(--primary);
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .schedule-toolbar button.secondary {
+    background: white;
+    color: var(--text);
+    border-color: var(--border);
+    font-weight: 500;
+  }
+
+  .timeline-wrap { overflow-x: auto; overflow-y: auto; flex: 1; }
+  .timeline {
+    display: grid;
+    grid-template-columns: 140px 1fr;
+    min-width: 1200px;
+  }
+  .timeline-hours {
+    grid-column: 2 / 3;
+    display: grid;
+    grid-template-columns: repeat(17, 1fr); /* 5am to 10pm = 17 hours */
+    border-bottom: 1px solid var(--border);
+    background: #fafbfc;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+  .timeline-hours .hr {
+    padding: 6px 4px;
+    font-size: 11px;
+    color: var(--muted);
+    border-right: 1px dashed #e8eaf0;
+    text-align: left;
+  }
+  .driver-label {
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 12px;
+    font-weight: 600;
+    background: #fafbfc;
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .driver-label .remove-driver {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 14px;
+  }
+  .driver-name {
+    cursor: pointer;
+    font-weight: 600;
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .driver-name:hover { color: var(--primary); }
+  .driver-hours {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 400;
+    margin-top: 2px;
+  }
+  /* Off-duty bands behind timeline blocks */
+  .off-duty {
+    position: absolute;
+    top: 0; bottom: 0;
+    background: repeating-linear-gradient(
+      135deg,
+      rgba(0,0,0,0.06) 0,
+      rgba(0,0,0,0.06) 6px,
+      rgba(0,0,0,0.10) 6px,
+      rgba(0,0,0,0.10) 12px
+    );
+    pointer-events: none;
+  }
+  .driver-row {
+    border-bottom: 1px solid var(--border);
+    position: relative;
+    height: 80px;
+    background: repeating-linear-gradient(
+      to right,
+      transparent 0,
+      transparent calc(100% / 17 - 1px),
+      #eef0f4 calc(100% / 17 - 1px),
+      #eef0f4 calc(100% / 17)
+    );
+  }
+  .driver-row.drop-target {
+    background-color: #fff5f6;
+  }
+  .timeline-block {
+    position: absolute;
+    top: 8px;
+    height: 64px;
+    border-radius: 6px;
+    padding: 4px 6px;
+    font-size: 11px;
+    color: white;
+    overflow: hidden;
+    cursor: pointer;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .timeline-block .setup-bar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    background: rgba(255,255,255,0.35);
+    border-right: 2px dashed rgba(255,255,255,0.7);
+    border-radius: 6px 0 0 6px;
+  }
+  .timeline-block .label-line {
+    position: relative;
+    z-index: 1;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .timeline-block .meta-line {
+    position: relative;
+    z-index: 1;
+    opacity: 0.95;
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .timeline-block .unassign-x {
+    position: absolute;
+    top: 2px;
+    right: 4px;
+    background: rgba(0,0,0,0.25);
+    border: none;
+    color: white;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 10px;
+    line-height: 1;
+  }
+  .block-East    { background: var(--east); }
+  .block-West    { background: var(--west); }
+  .block-Central { background: var(--central); }
+  .block-North   { background: var(--north); }
+  .block-South   { background: var(--south); }
+
+  /* Conflict warning */
+  .timeline-block.conflict {
+    outline: 3px solid #dc2626;
+    outline-offset: -2px;
+  }
+  /* Overlapping (multiple deliveries at same time on one driver) */
+  .timeline-block.overlap {
+    border: 2px solid #dc2626;
+  }
+
+  /* Travel-time chip between consecutive jobs */
+  .travel-chip {
+    position: absolute;
+    top: 30px;
+    height: 22px;
+    line-height: 22px;
+    font-size: 10px;
+    color: #555;
+    background: rgba(255,255,255,0.85);
+    border: 1px dashed #b8bcc6;
+    border-radius: 11px;
+    text-align: center;
+    overflow: hidden;
+    white-space: nowrap;
+    padding: 0 6px;
+  }
+  .travel-chip.via-kitchen {
+    color: #065f46;
+    background: #ecfdf5;
+    border-color: #10b981;
+    border-style: solid;
+  }
+  .travel-chip.tight {
+    color: #b91c1c;
+    border-color: #ef4444;
+    background: #fef2f2;
+    font-weight: 600;
+  }
+  .travel-chip.clickable {
+    cursor: pointer;
+  }
+  .travel-chip.clickable:hover {
+    background: #f3f4f6;
+    border-color: #6b7280;
+  }
+  .travel-chip.via-kitchen.clickable:hover {
+    background: #d1fae5;
+  }
+
+  /* Food freshness warning on blocks */
+  .timeline-block.freshness-warn {
+    box-shadow: inset 0 0 0 2px #f59e0b;
+  }
+  .timeline-block.freshness-bad {
+    box-shadow: inset 0 0 0 2px #dc2626, 0 0 0 1px #dc2626;
+  }
+
+  /* Drop hint on the unassigned panel when dragging an assigned block back */
+  #orderList.drop-target {
+    background: #fff5f6;
+    outline: 2px dashed var(--primary);
+    outline-offset: -4px;
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.5);
+    display: none; align-items: center; justify-content: center; z-index: 100;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal {
+    background: white; border-radius: 10px; max-width: 520px; width: 90%;
+    max-height: 80vh; overflow-y: auto; padding: 20px;
+  }
+  .modal h2 { margin-top: 0; }
+  .modal .menu-list { background: #f9fafb; padding: 10px 14px; border-radius: 6px; font-size: 13px; }
+  .modal-close {
+    background: var(--primary); color: white; border: none; padding: 8px 16px;
+    border-radius: 6px; cursor: pointer; margin-top: 10px;
+  }
+
+  .legend {
+    padding: 10px 14px;
+    border-top: 1px solid var(--border);
+    background: #fafbfc;
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .legend-item { display: flex; align-items: center; gap: 4px; }
+  .legend-swatch { width: 12px; height: 12px; border-radius: 3px; }
+
+  .empty-msg {
+    text-align: center;
+    color: var(--muted);
+    padding: 30px 14px;
+    font-size: 13px;
+  }
+
+  /* ========== PRINT VIEW ========== */
+  #printView { display: none; }
+  @media print {
+    @page { size: A4; margin: 14mm; }
+    body { background: white; font-size: 11pt; }
+    body > *:not(#printView) { display: none !important; }
+    #printView { display: block; }
+  }
+  /* On-screen print preview — full-screen overlay so it actually replaces the editor view */
+  #printView.preview {
+    display: block;
+    background: white;
+    padding: 30px 40px;
+    position: fixed;
+    inset: 0;
+    overflow-y: auto;
+    z-index: 1000;
+  }
+
+  #printView h1 {
+    font-size: 20pt; margin: 0 0 4px 0; color: var(--primary);
+    border-bottom: 3px solid var(--primary); padding-bottom: 6px;
+  }
+  #printView .meta-line { font-size: 10pt; color: #444; margin-bottom: 18px; }
+  #printView .summary-box {
+    background: #f3f4f6; padding: 8px 12px; border-radius: 4px; font-size: 10pt;
+    margin-bottom: 18px;
+  }
+  #printView .driver-section {
+    page-break-inside: avoid;
+    border-top: 2px solid var(--primary);
+    padding: 8px 0 14px;
+    margin-top: 16px;
+  }
+  #printView .driver-section.first { border-top: none; margin-top: 0; }
+  #printView .driver-section h2 {
+    font-size: 14pt; margin: 0 0 4px; color: var(--primary);
+  }
+  #printView .driver-summary { font-size: 10pt; color: #555; margin-bottom: 10px; }
+  #printView .stop {
+    border: 1px solid #d1d5db; border-left: 4px solid #999;
+    padding: 8px 12px; margin: 8px 0;
+    page-break-inside: avoid;
+  }
+  #printView .stop.region-East    { border-left-color: var(--east); }
+  #printView .stop.region-West    { border-left-color: var(--west); }
+  #printView .stop.region-Central { border-left-color: var(--central); }
+  #printView .stop.region-North   { border-left-color: var(--north); }
+  #printView .stop.region-South   { border-left-color: var(--south); }
+  #printView .stop-header {
+    display: flex; justify-content: space-between; align-items: baseline;
+    border-bottom: 1px dashed #d1d5db; padding-bottom: 4px; margin-bottom: 6px;
+  }
+  #printView .stop-header h3 { font-size: 12pt; margin: 0; }
+  #printView .stop-times { font-size: 10pt; color: #444; }
+  #printView .stop-grid {
+    display: grid; grid-template-columns: 130px 1fr; gap: 4px 12px; font-size: 10pt;
+  }
+  #printView .stop-grid .label { color: #555; }
+  #printView .stop-grid .value { color: #111; }
+  #printView .menu-block {
+    background: #fafafa; padding: 6px 10px; border-radius: 3px;
+    margin-top: 6px; font-size: 9.5pt; line-height: 1.5;
+  }
+  #printView .notes-block {
+    background: #fffbeb; padding: 6px 10px; border-radius: 3px;
+    margin-top: 6px; font-size: 9.5pt; border-left: 2px solid #f59e0b;
+  }
+  #printView .freshness-warn { color: #b45309; font-weight: 600; }
+  #printView .freshness-bad  { color: #b91c1c; font-weight: 600; }
+  #printView .conflict-flag  { color: #b91c1c; font-weight: 600; }
+  #printView .travel-line {
+    text-align: center; color: #555; font-size: 9.5pt;
+    padding: 4px 0; font-style: italic;
+  }
+  #printView .stack-list {
+    margin: 4px 0 0 0; padding-left: 18px; font-size: 9.5pt;
+  }
+  #printView .unassigned-section {
+    margin-top: 24px; border-top: 2px dashed #b91c1c; padding-top: 8px;
+    page-break-before: auto;
+  }
+  #printView .unassigned-section h2 { color: #b91c1c; font-size: 13pt; margin: 4px 0; }
+  #printView .preview-bar {
+    background: #fffbeb; padding: 8px 12px; border-radius: 4px;
+    margin-bottom: 14px; font-size: 10pt;
+  }
+  #printView .preview-bar button {
+    background: var(--primary); color: white; border: none; padding: 6px 12px;
+    border-radius: 4px; cursor: pointer; margin-left: 8px; font-weight: 600;
+  }
+  @media print { #printView .preview-bar { display: none; } }
+
+  /* ========== LOGIN OVERLAY ========== */
+  body.signed-out > *:not(#loginOverlay):not(script) { display: none !important; }
+  body.signed-out { background: linear-gradient(135deg, #c8102e 0%, #6b0716 100%); }
+  #loginOverlay {
+    display: none;
+    position: fixed; inset: 0;
+    align-items: center; justify-content: center;
+    z-index: 9000;
+  }
+  body.signed-out #loginOverlay { display: flex; }
+  .login-card {
+    background: white; border-radius: 12px;
+    padding: 36px 30px;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.25);
+    text-align: center; max-width: 400px; width: 90%;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  .login-card h1 { color: var(--primary); margin: 0 0 6px; font-size: 22px; }
+  .login-card p { color: #555; margin: 6px 0; font-size: 14px; line-height: 1.5; }
+  .gsi-btn {
+    display: inline-flex; align-items: center; gap: 10px;
+    background: white; color: #444;
+    border: 1px solid #dadce0;
+    border-radius: 6px; padding: 10px 18px;
+    font-size: 14px; font-weight: 500;
+    cursor: pointer;
+    margin-top: 14px;
+  }
+  .gsi-btn:hover { background: #f8f9fa; }
+  .gsi-btn img { width: 18px; height: 18px; }
+  .login-error {
+    background: #fef2f2; color: #b91c1c;
+    padding: 8px 12px; border-radius: 6px;
+    margin-top: 12px; font-size: 13px;
+    display: none;
+  }
+  .login-error.show { display: block; }
+  .dev-badge {
+    background: #fffbeb; color: #92400e;
+    padding: 6px 10px; border-radius: 6px;
+    font-size: 12px; margin-top: 14px;
+  }
+
+  /* User chip in header */
+  #userInfo {
+    display: flex; align-items: center; gap: 10px;
+    color: white; font-size: 12px;
+  }
+  #userInfo img { width: 24px; height: 24px; border-radius: 50%; }
+  #userInfo a { color: white; text-decoration: underline; cursor: pointer; }
+</style>
+</head>
+<body>
+
+<!-- LOGIN OVERLAY -->
+<div id="loginOverlay">
+  <div class="login-card">
+    <h1>LPH Catering Scheduler</h1>
+    <p>Sign in with your Google account to access the schedule.</p>
+    <button class="gsi-btn" onclick="signInWithGoogle()">
+      <img src="https://www.google.com/favicon.ico" alt="">
+      Sign in with Google
+    </button>
+    <div class="login-error" id="loginError"></div>
+    <div class="dev-badge" id="devBadge" style="display:none">
+      Login is currently disabled (Firebase not configured). Anyone visiting this URL can use the app. See DEPLOYMENT_GUIDE.md.
+    </div>
+  </div>
+</div>
+
+<header>
+  <div>
+    <h1>LPH Catering — Delivery Scheduler</h1>
+    <div class="subtitle" style="display:flex; align-items:center; gap:8px">
+      <span>Schedule for</span>
+      <input type="date" id="scheduleDate" onchange="changeScheduleDate(this.value)"
+             style="background:rgba(255,255,255,0.18); color:white; border:1px solid rgba(255,255,255,0.35); padding:2px 6px; border-radius:4px; font-size:12px; color-scheme:dark" />
+      <span id="todayLabel" style="opacity:0.85"></span>
+    </div>
+  </div>
+  <div class="actions" style="display:flex; align-items:center; gap:10px">
+    <span id="syncStatus" style="font-size:11px; background:rgba(255,255,255,0.18); padding:4px 10px; border-radius:12px; color:white; white-space:nowrap">📴 Local only</span>
+    <span id="userInfo"></span>
+    <button onclick="handlePdfUpload()">Upload PDF / Photo</button>
+    <button onclick="openPrintSchedule()">Print Schedule</button>
+  </div>
+</header>
+
+<div class="layout">
+
+  <!-- LEFT: Unassigned orders -->
+  <div class="panel">
+    <div class="panel-header">
+      <span>Unassigned Orders (<span id="unassignedCount">0</span>)</span>
+    </div>
+    <div class="filter-bar" id="filterBar">
+      <button data-filter="all" class="active">All</button>
+      <button data-filter="East">East</button>
+      <button data-filter="West">West</button>
+      <button data-filter="Central">Central</button>
+      <button data-filter="North">North</button>
+      <button data-filter="South">South</button>
+    </div>
+    <div class="panel-body" id="orderList"></div>
+    <div class="legend">
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--east)"></div>East</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--west)"></div>West</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--central)"></div>Central</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--north)"></div>North</div>
+      <div class="legend-item"><div class="legend-swatch" style="background:var(--south)"></div>South</div>
+    </div>
+  </div>
+
+  <!-- RIGHT: Driver schedule -->
+  <div class="panel schedule">
+    <div class="schedule-toolbar">
+      <strong>Drivers:</strong>
+      <input type="text" id="newDriverName" placeholder="Add driver name" style="flex:1; max-width:200px" />
+      <button onclick="addDriver()">+ Add Driver</button>
+      <button class="secondary" onclick="autoAssign()">Auto-Assign by Region</button>
+      <button class="secondary" onclick="clearAssignments()">Clear Assignments</button>
+      <button class="secondary" onclick="clearAllData()" style="border-color:#dc2626; color:#dc2626">Reset Day</button>
+      <button class="secondary" onclick="resetDriverPrefs()" title="Restore original 6 drivers + 06:00-18:00 hours" style="border-style:dashed">Restore Default Drivers</button>
+      <span style="margin-left:auto; color:var(--muted); font-size:12px;">
+        Faded part = setup time. 🚐 = carry food / 🍳 = via kitchen (click chip to toggle).
+      </span>
+    </div>
+    <div class="timeline-wrap">
+      <div class="timeline" id="timeline"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Print view (hidden on screen by default; shown when printing or in preview) -->
+<div id="printView"></div>
+
+<!-- Order detail modal -->
+<div class="modal-backdrop" id="modalBackdrop" onclick="if(event.target===this)closeModal()">
+  <div class="modal" id="modalContent"></div>
+</div>
+
+<!-- ================================================================
+     FIREBASE AUTH (Google sign-in)
+     ----------------------------------------------------------------
+     ONE-TIME SETUP — see DEPLOYMENT_GUIDE.md for full steps.
+
+     1. Create a free Firebase project at https://console.firebase.google.com
+     2. Enable Authentication → Google provider
+     3. Replace the firebaseConfig values below with your project's config
+        (Firebase console → Project settings → "Your apps" → Web)
+     4. Edit ALLOWED_EMAILS to list everyone allowed to sign in
+     5. Add your Netlify URL to Firebase → Authentication → Settings →
+        Authorized domains
+     ================================================================ -->
+<script type="module">
+  import { initializeApp }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup,
+           onAuthStateChanged, signOut }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+  import { getFirestore, doc, onSnapshot, setDoc, serverTimestamp }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  /* ========== EDIT THESE TWO BLOCKS ========== */
+
+  const firebaseConfig = {
+  apiKey: "AIzaSyAq2QAALhUGqnbrS5SYmumBr0ZoFI7o_Bs",
+  authDomain: "lph-scheduler.firebaseapp.com",
+  projectId: "lph-scheduler",
+  storageBucket: "lph-scheduler.firebasestorage.app",
+  messagingSenderId: "270509157217",
+  appId: "1:270509157217:web:82985b60e9ab6ada8e3320"
+  };
+
+  const ALLOWED_EMAILS = [
+    "markleeshaofu@gmail.com",
+    "lee.shoan@gmail.com",
+    // "planner2@example.com",
+    // "planner3@example.com",
+  ];
+
+  /* Set this to true ONLY if you've enabled Firestore in Firebase console
+     and want all signed-in planners to share live data. For a single planner
+     leave it as false — your schedule still saves automatically to your
+     browser's local storage and survives reloads. */
+  const ENABLE_CLOUD_SYNC = false;
+
+  /* ========== END EDIT ========== */
+
+  const isConfigured = !firebaseConfig.apiKey.startsWith("PASTE_");
+
+  if (!isConfigured) {
+    // Dev mode: show app without auth, but show a yellow warning if user opens login overlay
+    console.warn("Firebase not configured — running without authentication. See DEPLOYMENT_GUIDE.md.");
+    document.body.classList.remove("signed-out");
+    document.getElementById("devBadge").style.display = "block";
+    // No cloud sync in dev mode — main script falls back to local-only state
+    window.lphSync = null;
+  } else {
+    // Auth mode
+    document.body.classList.add("signed-out");
+    const app  = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+
+    if (ENABLE_CLOUD_SYNC) {
+      const db = getFirestore(app);
+      /* Expose a small Firestore wrapper for the main (non-module) script. */
+      window.lphSync = {
+        isReady: () => true,
+        subscribe: (date, onData, onError) => {
+          const ref = doc(db, "schedules", date);
+          return onSnapshot(ref,
+            (snap) => onData(snap.exists() ? snap.data() : null),
+            (err) => onError && onError(err));
+        },
+        save: async (date, payload) => {
+          const ref = doc(db, "schedules", date);
+          await setDoc(ref, { ...payload, _serverTs: serverTimestamp() });
+        },
+      };
+    } else {
+      window.lphSync = null;
+    }
+
+    onAuthStateChanged(auth, (user) => {
+      const errBox = document.getElementById("loginError");
+      if (!user) {
+        document.body.classList.add("signed-out");
+        errBox.classList.remove("show");
+        if (window.lphOnSignOut) window.lphOnSignOut();
+        return;
+      }
+      const email = (user.email || "").toLowerCase();
+      const allowed = ALLOWED_EMAILS.map(e => e.toLowerCase()).includes(email);
+      if (!allowed) {
+        errBox.textContent = `${user.email} is not authorised. Ask Mark to add you to the allowed list.`;
+        errBox.classList.add("show");
+        signOut(auth);
+        return;
+      }
+      // Authorised — show app
+      document.body.classList.remove("signed-out");
+      const info = document.getElementById("userInfo");
+      const photo = user.photoURL ? `<img src="${user.photoURL}" alt="">` : "";
+      info.innerHTML = `${photo}<span>${user.displayName || user.email}</span><a onclick="window.signOutNow()">Sign out</a>`;
+      window.signOutNow = () => signOut(auth);
+
+      // Tell the main script the user is in — it kicks off Firestore sync.
+      if (window.lphOnReady) {
+        window.lphOnReady({ email: user.email, displayName: user.displayName });
+      }
+    });
+
+    window.signInWithGoogle = function() {
+      const provider = new GoogleAuthProvider();
+      signInWithPopup(auth, provider).catch(err => {
+        const errBox = document.getElementById("loginError");
+        errBox.textContent = "Sign-in failed: " + err.message;
+        errBox.classList.add("show");
+      });
+    };
+  }
+
+  // Stub for dev mode so the button doesn't error
+  if (!window.signInWithGoogle) {
+    window.signInWithGoogle = function() {
+      alert("Login is disabled in dev mode. Configure Firebase first (see DEPLOYMENT_GUIDE.md).");
+    };
+  }
+</script>
+
+<script>
+/* ================================================================
+   LPH DELIVERY SCHEDULER — PROTOTYPE LOGIC
+   ================================================================ */
+
+/* --- 1. Sample data taken directly from your PDF for 30 April 2026.
+   This is the seed used by the "Load Sample Data" button when a fresh
+   cloud schedule is empty. The live `orders` array is declared after it. --- */
+const SAMPLE_ORDERS = [
+  // Page 1
+  { id: 1,  time: "06:00", pax: 140, type: "S.Buf",  contact: "Mark",        phone: "98178362",         address: "2 Chai Chee Dr",                                                postal: "469044", menu: ["Propose Breakfast 早餐菜单 (refer to attached menu)"], notes: "" },
+  { id: 2,  time: "10:30", pax: 200, type: "S.Buf",  contact: "Mark",        phone: "98178362",         address: "2 Chai Chee Dr",                                                postal: "469044", menu: ["Propose Lunch 午餐菜单 (refer to attached menu)"], notes: "" },
+  { id: 3,  time: "06:00", pax: 30,  type: "S.Buf",  contact: "Philip",      phone: "KE10 KR10 SH10",   address: "NUS-King Edward VII Hall, 1A Kent Ridge Road",                  postal: "119224", menu: ["Vegetarian Sandwiches (Cucumber, Tomatoes, Onion)"], notes: "All Indian Vegetarian (全部 印度人 素)" },
+  { id: 4,  time: "06:00", pax: 30,  type: "S.Buf",  contact: "Philip",      phone: "KE10 KR10 SH10",   address: "NUS-King Edward VII Hall, 1A Kent Ridge Road",                  postal: "119224", menu: ["炒快熟面和蛋 Fried Maggie with Eggs", "乌达 Nonya Otah"], notes: "" },
+  { id: 5,  time: "12:00", pax: 250, type: "L.Buf",  contact: "Naemah",      phone: "93216976",         address: "LTA - 1 Hampshire Road, Blk 5A",                                postal: "219428", menu: ["橄榄炒饭 Olive F.Rice *20%Brown, 2HTm","斋米粉 Vegetarian Bee Hoon","咖哩鸡 Curry Chicken *少","奶油鱼 Butter Fish (C料) *少","鸡肉烧卖 Chicken Siew Mai","冬粉炒毛瓜 Marrow w TangHoon (Veg)","巧克力泡芙 Choc Cream Puff *x1","芒果布丁 Mango Pudding","杂果饮料 Fruit Punch x4","冰水 Ice Water *x1"], notes: "Gold skirting 金色围裙. 2 Serving Pts, Island (两排, 两边)" },
+  { id: 6,  time: "11:00", pax: 96,  type: "Bio5",   contact: "Jenifer Edwards", phone: "65158320 Ext.118", address: "MOELC (Newton) 136 Cairnhill Road, Blk A General Office",     postal: "229722", menu: ["冬炎炒饭 Tom Yum Fried Rice","奶油鱼 Butter Fish *少","黄姜香茅鸡 Viet Turmeric Chicken","起司豆腐 Cheese Tofu","西式烤马铃薯萝卜 Roast Potato & Carrot","柚子蓝莓蛋糕 Mini Yuzu Mousse","包装饮料 *50%","罐装矿泉水 *50%"], notes: "Veg 素: 1 pax" },
+  { id: 7,  time: "11:00", pax: 50,  type: "S.Buf",  contact: "Lin Yong Hui", phone: "97920594",        address: "National Archives of Singapore, 1 Canning Rise, Lvl 3",         postal: "179868", menu: ["马来炒米粉 Mee Siam Goreng","香脆鸡翅膀 Crispy Chicken Wings *70pax, 1/2","虾饺 Har Gao *65pax","春卷 Spring Roll","巧克力泡芙 Chocolate Éclair","笋糕 Soon Kueh (C料)","玫瑰饮料 Rose Cordial *x1"], notes: "" },
+  { id: 8,  time: "11:15", pax: 66,  type: "Bio5",   contact: "Zurinah",     phone: "63157600",         address: "71 Anchorvale Link",                                            postal: "544799", menu: ["橄榄炒饭 Olive F.Rice *20%Brown","叁巴鸡 Sambal Chicken","姜葱鱼 Spring Onion & Ginger Fish","春卷 Spring Roll","炒芙蓉蛋 Egg Fu Yong","香蕉 Banana"], notes: "Veg 素: 1 pax" },
+  { id: 9,  time: "17:30", pax: 50,  type: "S.Buf",  contact: "Mark",        phone: "98178362",         address: "2 Chai Chee Dr",                                                postal: "469044", menu: ["Propose Dinner 晚餐菜单 (refer to attached menu)"], notes: "" },
+  { id: 10, time: "17:00", pax: 54,  type: "S.Buf",  contact: "Philip",      phone: "KE20 KR18 SH16",   address: "NUS-King Edward VII Hall, 1A Kent Ridge Road",                  postal: "119224", menu: ["Vegetarian Lady Finger Gravy","Indian Style Stir Fry Potato","Vegetarian Tofu Indian Style","Basmati White Rice","春卷 Spring Roll"], notes: "All Indian Vegetarian (全部 印度人 素)" },
+  { id: 11, time: "17:00", pax: 51,  type: "S.Buf",  contact: "Philip",      phone: "KE18 KR12 SH21",   address: "NUS-King Edward VII Hall, 1A Kent Ridge Road",                  postal: "119224", menu: ["糙米饭 Brown Rice (20%)","咖哩鸡 Curry Chicken","柠檬鱼 Lemon Fish (C料)","蛋豆腐金针菇 Beancurd w Mushroom","炒番薯叶 Stir fry potato leaves","炒大葱蛋 Onion Egg"], notes: "" },
+  { id: 12, time: "17:00", pax: 60,  type: "S.Buf",  contact: "Grace Lim",   phone: "96288508",         address: "Victoria School, 2 Siglap Link, School Canteen",                postal: "448880", menu: ["印度香饭 Nasi Biryani *20%Brown, 1LT","星洲炒米粉 Sing Chew Bee Hoon *1LT","鸡肉烧卖 Chicken Siew Mai","炒芙蓉蛋 Egg Fu Yong","酸甜鸡 Sweet & Sour Chicken *少","巧克力泡芙 *mini, x1","冰水 *x1","杂果饮料 *x1"], notes: "Veg 素: 5 pax" },
+  // Page 2
+  { id: 13, time: "08:30", pax: 17,  type: "Disp.Tray", contact: "Jie Ying", phone: "92362634",         address: "Army Logistic Base, 601 Chua Chu Kang Rd",                       postal: "699817", menu: ["干炒白米粉 White Bee Hoon","巧克力泡芙 Chocolate Éclair","蟹条三文治 Crabstick Mayo SW *mini","果焰糕点 Assorted Fruit Tarts","九层糕 Nonya Kueh Lapis *1/2","马来糕 Kueh Koh Swee *1/2","香兰瑞士卷 Pandan Swissroll *mini","豆奶包装 *50%","罐装矿泉水 *50%"], notes: "" },
+  { id: 14, time: "09:30", pax: 100, type: "L.Buf",  contact: "Naemah",      phone: "93216976",         address: "LTA - 1 Hampshire Road, Blk 5A",                                postal: "219428", menu: ["鸡肉烧卖 Chicken Siew Mai","海鲜锅贴 Seafood Gyoza *Steamed","乌达 Nonya Otah","巧克力泡芙 Chocolate Éclair","素春卷 Veg Spring Roll","浓郁巧克力蛋糕 Mini Double Fudge","草莓瑞士卷 Strawberry Swissroll *mini","果焰糕点 Assorted Fruit Tarts","冰水 *x1","咖啡 1Big+1Small"], notes: "Gold skirting 金色围裙. 1 Serving pt Island" },
+  { id: 15, time: "11:15", pax: 65,  type: "Bio5",   contact: "Zurinah",     phone: "63157600",         address: "71 Anchorvale Link",                                            postal: "544799", menu: ["马来炒米粉 Mee Siam Goreng","叁巴鸡 Sambal Chicken","姜葱鱼 Spring Onion & Ginger Fish","春卷 Spring Roll","炒芙蓉蛋 Egg Fu Yong","香蕉 Banana"], notes: "Veg 素: 1 pax" },
+  { id: 16, time: "11:30", pax: 45,  type: "S.Buf",  contact: "Catherine Loi (Menu 1)", phone: "65683394", address: "Pacific Radiance - 15 Pandan Road",                          postal: "609263", menu: ["白饭 Steam Rice","虾酱鸡翅 Prawn Paste Chicken Wing *Full","荷包蛋大葱 Sunny Egg w Sauteed Onion","叁巴茄子炒长豆 Sambal Eggplant w Long Bean"], notes: "Veg 素: 1 pax. Menu 1" },
+  { id: 17, time: "11:30", pax: 45,  type: "S.Buf",  contact: "Catherine Loi (Menu 2)", phone: "65683394", address: "Pacific Radiance - 15 Pandan Road",                          postal: "609263", menu: ["素炒饭 Vegetarian Fried Rice","咖喱角 (Veg) Samosa *x2","杂菜 Mix Vege","黑糯米甜汤 Bubur Hitam (C料) *90pax"], notes: "Menu 2" },
+  { id: 18, time: "11:30", pax: 97,  type: "Bio5",   contact: "Syabil",      phone: "88229224",         address: "HTTC, 1 Gali Batu Cl",                                          postal: "728635", menu: ["冬炎炒饭 Tom Yum Fried Rice *20%Brown","奶油鱼 *少","黄姜香茅鸡 *Normal","起司豆腐 *x1","冬粉炒毛瓜 Marrow w TangHoon","芒果布丁 Mango Pudding","包装饮料"], notes: "Label Unit Name: 202 BC (96 Bio5 + 1 SD1 No shellfish/nuts/seafood)" },
+  { id: 19, time: "18:30", pax: 40,  type: "P.Pkt",  contact: "Delia / Zelig", phone: "82281328 / 93257565", address: "430A Bedok North Rd",                                       postal: "461430", menu: ["鸡蛋三文治 Egg Mayo SW *Normal","泡芙 Vanilla Cream Puff *x1","香兰蛋糕 Pandan Cake *Normal","西瓜片 Sliced Watermelon *小","美绿包装 Milo Packet"], notes: "Non-Spicy, No Legumes, No Seafood" },
+  // Page 3
+  { id: 20, time: "11:30", pax: 86,  type: "Bio5",   contact: "Akmal",       phone: "88941667",         address: "SAFTI 300m Range, 122 Pasir Laba Camp",                          postal: "638373", menu: ["冬炎炒饭 Tom Yum Fried Rice","奶油鱼 *少","黄姜香茅鸡 *Normal","起司豆腐 *x1","冬粉炒毛瓜","芒果布丁","包装饮料"], notes: "Drive down all the way per Shoan. Unit: MT 3 (85 Bio5 + 1 SD1 No Shellfish)" },
+  { id: 21, time: "16:00", pax: 50,  type: "S.Buf",  contact: "Muhd Khalid", phone: "89500993",         address: "3 Queensway, 1st SCDF Division HQ, Level 6",                     postal: "149073", menu: ["素鸡肉包 Vegetarian Chicken Pau","斋面 Vegetarian Noodles *1LTm","起司豆腐 Cheese Tofu","鸡肉五香 Chicken Ngoh Hiang *mini, x1","巧克力泡芙 Chocolate Éclair","九层糕 Nonya Kueh Lapis *1/2","冰水 *x1","荔枝饮料 *x1"], notes: "" },
+];
+
+/* The live working list. In dev/local mode it starts as a copy of the sample.
+   In cloud mode (Firestore configured) we clear it on startup and let the
+   subscription populate it from the cloud schedule for that day. */
+let orders = SAMPLE_ORDERS.map(o => ({ ...o }));
+
+/* ================================================================
+   RECURRING CANTEEN DELIVERIES
+   ----------------------------------------------------------------
+   LPH delivers fixed daily meals to its own canteens / cafeterias.
+   These are added to the schedule automatically based on the date
+   the planner is viewing — no need to type them every day.
+
+   Edit this list to add/remove canteens or change pax/timings.
+   Use `activeFrom` / `activeTo` to schedule contracts that start
+   or end on a specific date (e.g. NUS opening Aug 2026).
+   ================================================================ */
+const CANTEENS = [
+  {
+    id:       "sanmina",
+    name:     "Sanmina (Cafeteria)",
+    address:  "2 Chai Chee Dr",
+    postal:   "469044",
+    type:     "S.Buf",            // default type for all meals at this canteen
+    halal:    false,
+    notes:    "Non-kitchen premise — please refer to attached menu.",
+    activeFrom: null,             // ISO date "YYYY-MM-DD", or null = always
+    activeTo:   null,
+    meals: [
+      { name: "Breakfast", time: "06:00", pax: 140, days: ["Mon","Tue","Wed","Thu","Fri"] },
+      { name: "Lunch",     time: "10:30", pax: 200, days: ["Mon","Tue","Wed","Thu","Fri"] },
+      { name: "Dinner",    time: "17:30", pax: 50,  days: ["Mon","Tue","Wed","Thu","Fri"] },
+    ],
+  },
+  {
+    id:       "vanguard",
+    name:     "VIS Vanguard",
+    address:  "1 Tampines Industrial Ave 5",
+    postal:   "528830",
+    type:     "S.Buf",
+    halal:    true,
+    notes:    "HALAL delivery.",
+    activeFrom: null,
+    activeTo:   null,
+    meals: [
+      { name: "Breakfast", time: "06:00", pax: 15, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Lunch",     time: "11:00", pax: 20, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Dinner",    time: "18:00", pax: 15, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Supper",    time: "22:00", pax: 15, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+    ],
+  },
+  /* NUS — uncomment & edit when contract starts (Aug 2026).
+  {
+    id:       "nus",
+    name:     "NUS Cafeteria",
+    address:  "PUT NUS CANTEEN ADDRESS HERE",
+    postal:   "119077",
+    type:     "S.Buf",
+    halal:    true,
+    notes:    "HALAL delivery.",
+    activeFrom: "2026-08-01",
+    activeTo:   null,
+    meals: [
+      { name: "Breakfast", time: "06:00", pax: 50, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Dinner",    time: "18:00", pax: 50, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+    ],
+  },
+  */
+  /* VSMC — uncomment when address + pax known.
+  {
+    id:       "vsmc",
+    name:     "VSMC",
+    address:  "PUT VSMC ADDRESS HERE",
+    postal:   "000000",
+    type:     "S.Buf",
+    halal:    true,
+    notes:    "HALAL delivery.",
+    activeFrom: null,
+    activeTo:   null,
+    meals: [
+      { name: "Breakfast", time: "06:00", pax: 20, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Lunch",     time: "11:00", pax: 25, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Dinner",    time: "18:00", pax: 20, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+      { name: "Supper",    time: "22:00", pax: 15, days: ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"] },
+    ],
+  },
+  */
+];
+
+/* Build the list of canteen "orders" that apply on a given YYYY-MM-DD.
+   Each meal that matches the day-of-week (and the canteen's active dates)
+   becomes one order object identical in shape to a regular PDF order, but
+   with `isCanteen: true` so the UI can mark it. IDs are negative so they
+   never collide with real-order IDs. */
+function generateCanteenOrders(dateStr) {
+  const d = new Date(dateStr + "T12:00:00");
+  if (isNaN(d)) return [];
+  const dayNames = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  const day = dayNames[d.getDay()];
+  let nextId = -1000;
+  const out = [];
+  for (const c of CANTEENS) {
+    if (c.activeFrom && dateStr < c.activeFrom) continue;
+    if (c.activeTo   && dateStr > c.activeTo)   continue;
+    for (const meal of c.meals) {
+      if (!meal.days.includes(day)) continue;
+      out.push({
+        id:      nextId--,
+        time:    meal.time,
+        pax:     meal.pax,
+        type:    c.type,
+        contact: c.name + " — " + meal.name,
+        phone:   "",
+        address: c.address,
+        postal:  c.postal,
+        menu:    ["Refer to attached menu"],
+        notes:   (c.notes || "") + (c.halal ? " · HALAL" : ""),
+        isCanteen: true,
+        canteenId: c.id,
+        mealName:  meal.name,
+      });
+    }
+  }
+  return out;
+}
+
+/* --- 2. Map Singapore postal sectors (first 2 digits) to a region --- */
+function getRegion(postal) {
+  const s = parseInt(String(postal).substring(0, 2), 10);
+  if (s >= 1 && s <= 8)   return "Central";
+  if (s >= 9 && s <= 23)  return "Central";  // Tanjong Pagar / Queenstown / Hampshire
+  if (s >= 24 && s <= 37) return "South";    // Bukit Merah / Pasir Panjang / Kent Ridge area
+  if (s >= 38 && s <= 52) return "East";     // Geylang / Bedok / Tampines
+  if (s >= 53 && s <= 57) return "North";    // Serangoon / Bishan / AMK
+  if (s >= 58 && s <= 71) return "West";     // Jurong / Bukit Panjang / Choa Chu Kang
+  if (s >= 72 && s <= 76) return "North";    // Woodlands / Yishun
+  if (s >= 77 && s <= 80) return "North";    // Yishun / Sembawang / Seletar
+  if (s >= 81 && s <= 83) return "East";     // Punggol / Loyang / Changi
+  // NUS Kent Ridge (119224) — treat as West (it's south-west really)
+  if (s >= 11 && s <= 12) return "West";
+  return "Central";
+}
+// Manual override: Kent Ridge (119224) is more "West" for delivery purposes
+const regionOverrides = {
+  "119224": "West",
+  "638373": "West",   // Pasir Laba (SAFTI)
+  "609263": "West",   // Pandan Rd
+  "699817": "West",   // Choa Chu Kang
+  "728635": "North",  // Gali Batu / Sungei Kadut
+  "544799": "North",  // Anchorvale (Sengkang)
+  "461430": "East",   // Bedok North
+  "469044": "East",   // Chai Chee
+  "448880": "East",   // Siglap
+  "229722": "Central",
+  "219428": "Central",
+  "179868": "Central",
+  "149073": "Central",
+};
+
+/* --- 3. Setup time logic (in minutes BEFORE serve time the driver must arrive) --- */
+const SETUP_TIME = {
+  "S.Buf":     45,   // small buffet — set up chafers, food, skirting
+  "M.Buf":     50,   // medium buffet — between small and large
+  "L.Buf":     60,   // large buffet — more pax, longer setup
+  "Bio5":      15,   // bento boxes — drop off, arrange
+  "Disp.Tray": 25,   // disposable tray — quick setup
+  "P.Pkt":     10,   // packet food — drop off
+};
+/* Time the driver stays AT the venue after serve time begins, before they
+   can leave for the next job (handover, last checks, pack van). */
+const HANDOVER_TIME = {
+  "S.Buf":     15,
+  "M.Buf":     18,
+  "L.Buf":     20,
+  "Bio5":       8,
+  "Disp.Tray": 10,
+  "P.Pkt":      5,
+};
+/* Rough Singapore travel-time matrix in minutes. Includes some buffer for
+   loading/unloading and traffic. Adjust to your actual routes over time. */
+const TRAVEL_TIME = {
+  East:    { East: 15, Central: 30, North: 40, South: 35, West: 50 },
+  West:    { East: 50, Central: 35, North: 35, South: 25, West: 15 },
+  Central: { East: 30, Central: 15, North: 25, South: 20, West: 35 },
+  North:   { East: 40, Central: 25, North: 15, South: 35, West: 35 },
+  South:   { East: 35, Central: 20, North: 35, South: 15, West: 25 },
+};
+/* The kitchen base — drivers leave from and can return here between jobs to
+   pick up the next batch fresh. Change to wherever LPH's central kitchen is. */
+const KITCHEN_REGION = "Central";
+const KITCHEN_RELOAD_MIN = 20;   // time to drop empty trays + load next batch
+/* Maximum acceptable minutes between food leaving kitchen and serve time.
+   If a job's food sits longer than this, raise a freshness warning. */
+const MAX_VAN_MIN = {
+  "S.Buf":     75,   // hot food — should reach venue within ~75 min of cookoff
+  "M.Buf":     75,
+  "L.Buf":     75,
+  "Bio5":      90,   // bentos — packed cold/just-cooked, slightly more lenient
+  "Disp.Tray": 75,
+  "P.Pkt":     90,   // packets / sandwiches
+};
+const TYPE_LABELS = {
+  "S.Buf":     { tag: "Buffet (S)",  cls: "tag-buffet" },
+  "M.Buf":     { tag: "Buffet (M)",  cls: "tag-buffet" },
+  "L.Buf":     { tag: "Buffet (L)",  cls: "tag-buffet" },
+  "Bio5":      { tag: "Bento",       cls: "tag-bento"  },
+  "Disp.Tray": { tag: "Disp Tray",   cls: "tag-tray"   },
+  "P.Pkt":     { tag: "Packet",      cls: "tag-packet" },
+};
+
+/* --- 4. State --- */
+/* The 6 LPH delivery drivers, with factory-default working hours.
+   These are the values the page falls back to ONLY if no driver preferences
+   have ever been saved (i.e. brand-new browser).  Once you edit a driver
+   (click their name), the new name + hours are saved to a separate
+   localStorage key — they survive Reset Day. */
+const FACTORY_DRIVERS = [
+  { id: "d1", name: "Zhong Yu",  startHour: 6, endHour: 18 },
+  { id: "d2", name: "Xue Hui",   startHour: 6, endHour: 18 },
+  { id: "d3", name: "Wang Jian", startHour: 6, endHour: 18 },
+  { id: "d4", name: "Jin Qi",    startHour: 6, endHour: 18 },
+  { id: "d5", name: "Han Yu",    startHour: 6, endHour: 18 },
+  { id: "d6", name: "Lu Wei",    startHour: 6, endHour: 18 },
+];
+const DRIVER_PREFS_KEY = "lph-driver-prefs";
+
+function loadDriverPrefs() {
+  try {
+    const raw = localStorage.getItem(DRIVER_PREFS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch { return null; }
+}
+function saveDriverPrefs() {
+  try {
+    localStorage.setItem(DRIVER_PREFS_KEY, JSON.stringify(drivers));
+  } catch {}
+}
+/* Returns a fresh copy of either the saved driver prefs or the factory list. */
+function getDefaultDrivers() {
+  const prefs = loadDriverPrefs();
+  return (prefs || FACTORY_DRIVERS).map(d => ({ ...d }));
+}
+/* Backwards-compat alias used in a few places. */
+const DEFAULT_DRIVERS = FACTORY_DRIVERS;
+let drivers = getDefaultDrivers();
+let assignments = {};   // orderId -> driverId
+let currentFilter = "all";
+/* routeMode[`${driverId}|${groupKey}`] = "direct" | "kitchen"
+   "direct"  = driver does NOT return to kitchen before this stop (default)
+   "kitchen" = driver explicitly returns to kitchen for fresh load */
+let routeMode = {};
+function groupKey(g)  { return g.items.map(it => it.o.id).sort((a,b)=>a-b).join(","); }
+function routeKey(driverId, g) { return `${driverId}|${groupKey(g)}`; }
+
+/* ================================================================
+   CLOUD SYNC (Firestore)
+   ----------------------------------------------------------------
+   When `window.lphSync` is provided by the auth module, every change
+   the planner makes is debounce-saved to Firestore under the day's
+   document, and remote changes from other planners are pulled in
+   live via onSnapshot. When sync isn't configured, the app runs
+   purely locally (sample data) — all the same features work.
+   ================================================================ */
+let cloudUser     = null;       // signed-in user, set by lphOnReady
+let saveEnabled   = false;      // turns on after first remote snapshot
+let saveTimer     = null;       // debounce handle
+let unsubFn       = null;       // unsubscribe from Firestore listener
+/* The date the planner is currently looking at.  Defaults to today; the
+   header date picker can change it. We keep it as a `let` so updates work,
+   and never bake it into other constants — every read goes through this
+   variable so date switches are reflected immediately. */
+let SCHEDULE_DATE = new Date().toISOString().substring(0, 10);  // "YYYY-MM-DD"
+
+function setSyncStatus(text, color) {
+  const el = document.getElementById("syncStatus");
+  if (!el) return;
+  el.textContent = text;
+  if (color) el.style.background = color;
+}
+
+window.lphOnReady = function(user) {
+  cloudUser = user;
+
+  // No cloud sync configured? Use localStorage and we're done.
+  if (!window.lphSync || !window.lphSync.isReady()) {
+    setSyncStatus("💾 Saved on this device");
+    saveEnabled = true;          // localStorage saves are now active
+    return;
+  }
+
+  setSyncStatus("🔄 Loading…");
+
+  // Clear local sample data before first snapshot so we don't accidentally
+  // overwrite a real cloud schedule with sample.
+  orders.length = 0;
+  drivers.length = 0;
+  assignments = {};
+  routeMode = {};
+  rerender();
+
+  unsubFn = window.lphSync.subscribe(SCHEDULE_DATE,
+    (data) => {
+      saveEnabled = false;
+      if (!data) {
+        setSyncStatus("🆕 Empty — click Load Sample or Upload PDF");
+        // Keep cleared state; user clicks "Load Sample" to seed.
+      } else {
+        applyState(data);
+        const who = data.lastModifiedBy ? ` (last by ${data.lastModifiedBy})` : "";
+        setSyncStatus("☁ Synced" + who);
+      }
+      rerender();
+      // Re-enable save after a tick so this re-render doesn't trigger save loop
+      setTimeout(() => { saveEnabled = true; }, 100);
+    },
+    (err) => {
+      console.error("Cloud subscribe error:", err);
+      setSyncStatus("⚠ Sync error — see console");
+    }
+  );
+};
+
+window.lphOnSignOut = function() {
+  if (unsubFn) { unsubFn(); unsubFn = null; }
+  cloudUser = null;
+  saveEnabled = false;
+  setSyncStatus("📴 Signed out");
+};
+
+// (state-loading helpers moved below — see applyState)
+
+/* Local-storage key (one slot per date). Survives reloads on the same
+   browser/device. Used when ENABLE_CLOUD_SYNC is off, and as a backup
+   even when cloud is on. */
+function getLocalKey() { return "lph-schedule-" + SCHEDULE_DATE; }
+
+function saveToLocal() {
+  try {
+    localStorage.setItem(getLocalKey(), JSON.stringify({
+      orders, drivers, assignments, routeMode,
+      savedAt: new Date().toISOString(),
+    }));
+  } catch (err) {
+    console.warn("localStorage save failed:", err);
+  }
+}
+
+function loadFromLocal() {
+  try {
+    const raw = localStorage.getItem(getLocalKey());
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyState(data) {
+  orders.length = 0;
+  (data.orders || []).forEach(o => orders.push({ ...o }));
+  orders.forEach(o => {
+    if (!o.region) o.region = regionOverrides[o.postal] || getRegion(o.postal);
+  });
+  drivers.length = 0;
+  (data.drivers || []).forEach(d => drivers.push({ ...d }));
+  assignments = data.assignments || {};
+  routeMode   = data.routeMode || {};
+}
+
+function saveToCloud() {
+  // Always persist to localStorage so the planner's work survives reloads.
+  if (saveEnabled) saveToLocal();
+
+  // Cloud part is optional and only runs when configured.
+  if (!saveEnabled) return;
+  if (!window.lphSync || !window.lphSync.isReady()) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  setSyncStatus("⌛ Saving…");
+  saveTimer = setTimeout(async () => {
+    try {
+      await window.lphSync.save(SCHEDULE_DATE, {
+        orders, drivers, assignments, routeMode,
+        lastModifiedBy: (cloudUser && cloudUser.email) || "unknown",
+        lastModifiedAt: new Date().toISOString(),
+      });
+      setSyncStatus("☁ Saved");
+    } catch (err) {
+      console.error("Save failed:", err);
+      setSyncStatus("⚠ Save failed: " + err.message);
+    }
+  }, 800);
+}
+
+/* "Load Sample" button — copies the bundled SAMPLE_ORDERS into the live
+   schedule. Triggers a save so the cloud document gets seeded. */
+function loadSampleData() {
+  orders.length = 0;
+  SAMPLE_ORDERS.forEach(o => orders.push({ ...o }));
+  orders.forEach(o => {
+    o.region = regionOverrides[o.postal] || getRegion(o.postal);
+  });
+  if (drivers.length === 0) {
+    getDefaultDrivers().forEach(d => drivers.push(d));
+  }
+  saveToCloud();
+  rerender();
+}
+
+function clearAllData() {
+  if (!confirm("Wipe orders, assignments, and route choices for this date?\n\nDriver list, working hours, and recurring canteen deliveries will be re-added automatically.")) return;
+  orders.length = 0;
+  drivers.length = 0;
+  getDefaultDrivers().forEach(d => drivers.push(d));   // <- saved prefs, not factory
+  assignments = {};
+  routeMode = {};
+  // Re-seed today's recurring canteens
+  generateCanteenOrders(SCHEDULE_DATE).forEach(o => {
+    o.region = regionOverrides[o.postal] || getRegion(o.postal);
+    orders.push(o);
+  });
+  saveToCloud();
+  rerender();
+}
+
+/* Re-add canteen meals that aren't already in the orders list (so adding
+   a new canteen and reopening today doesn't require Reset Day). */
+function mergeCanteensForDate(dateStr) {
+  const need = generateCanteenOrders(dateStr);
+  for (const o of need) {
+    const exists = orders.some(x =>
+      x.isCanteen && x.canteenId === o.canteenId && x.mealName === o.mealName
+    );
+    if (!exists) {
+      o.region = regionOverrides[o.postal] || getRegion(o.postal);
+      orders.push(o);
+    }
+  }
+}
+
+/* Update the human-readable date subtitle and set the date input's value. */
+function updateDateLabel() {
+  const days   = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+  const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+  const d = new Date(SCHEDULE_DATE + "T12:00:00");
+  document.getElementById("scheduleDate").value = SCHEDULE_DATE;
+  document.getElementById("todayLabel").textContent =
+    isNaN(d) ? "" : ("· " + days[d.getDay()] + ", " + d.getDate() + " " + months[d.getMonth()] + " " + d.getFullYear());
+}
+
+/* Switch to a different date — load that date's saved state, or generate
+   a fresh one with the recurring canteen meals + default drivers. */
+function changeScheduleDate(newDate) {
+  if (!newDate) return;
+  SCHEDULE_DATE = newDate;
+  orders.length = 0;
+  drivers.length = 0;
+  assignments = {};
+  routeMode   = {};
+  const saved = loadFromLocal();
+  if (saved) {
+    applyState(saved);
+    mergeCanteensForDate(SCHEDULE_DATE);   // pick up any newly-added canteens
+  } else {
+    getDefaultDrivers().forEach(d => drivers.push(d));
+    generateCanteenOrders(SCHEDULE_DATE).forEach(o => {
+      o.region = regionOverrides[o.postal] || getRegion(o.postal);
+      orders.push(o);
+    });
+  }
+  updateDateLabel();
+  saveToCloud();
+  rerender();
+}
+
+/* ================================================================
+   PDF AUTO-EXTRACT
+   ----------------------------------------------------------------
+   Drop or pick an LPH delivery report PDF — the parser pulls out
+   each order block (time, pax, type, contact, phone, address,
+   postal, menu items, notes) and replaces the current schedule.
+   Driver list is preserved; assignments and route choices are
+   cleared since order IDs change.
+   ================================================================ */
+
+window.handlePdfUpload = function() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "application/pdf,image/jpeg,image/png,image/webp";
+  input.onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      await processUploadedFile(file);
+    } catch (err) {
+      console.error(err);
+      alert("Failed to read file: " + (err.message || err));
+    }
+  };
+  input.click();
+};
+
+/* Route an uploaded file to the right extractor based on type. */
+async function processUploadedFile(file) {
+  const isPdf   = file.type === "application/pdf"  || /\.pdf$/i.test(file.name);
+  const isImage = (file.type || "").startsWith("image/") || /\.(jpe?g|png|webp|bmp)$/i.test(file.name);
+  if (isPdf)   return processPdf(file);
+  if (isImage) return processImage(file);
+  alert("Please upload a PDF or image (JPG, PNG, WebP).");
+}
+
+/* PDF.js gives back a flat list of text "items" with x/y positions.
+   Joining them with "\n" loses information when several short text runs
+   sit on the same line (multi-column layouts) — and merging everything
+   into one line loses information when the layout uses real line breaks.
+   So we walk the items in PDF.js order and start a new line whenever
+   the y-coordinate jumps by more than a few units. Items on the same line
+   get joined with a space.
+
+   The LPH report is multi-column on each page; PDF.js returns items in
+   reading order (column 1 top-to-bottom, then column 2, etc.) so this
+   produces clean per-order line lists. */
+async function extractTextFromPdf(pdf) {
+  let allText = "";
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const tc   = await page.getTextContent();
+    const lines = [];
+    let curLine = "";
+    let lastY = null;
+    for (const item of tc.items) {
+      const str = item.str;
+      const y   = item.transform[5];
+      const eol = item.hasEOL;          // PDF.js v3+ exposes this for many PDFs
+      if (lastY !== null && (eol || Math.abs(y - lastY) > 1.5)) {
+        if (curLine.trim()) lines.push(curLine.trim());
+        curLine = str;
+      } else {
+        // join on same line — add a space when neither side has one
+        if (curLine && !curLine.endsWith(" ") && str && !str.startsWith(" ")) {
+          curLine += " ";
+        }
+        curLine += str;
+      }
+      lastY = y;
+    }
+    if (curLine.trim()) lines.push(curLine.trim());
+    allText += lines.join("\n") + "\n";
+  }
+  return allText;
+}
+
+async function processPdf(file) {
+  if (typeof pdfjsLib === "undefined") {
+    alert("PDF reader is still loading from the network. Please wait a few seconds and try again.");
+    return;
+  }
+  const arrayBuffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+  const fullText = await extractTextFromPdf(pdf);
+
+  // Save full text to window for debugging if parse fails
+  window._lastPdfText = fullText;
+
+  await applyExtractedText(fullText, "PDF");
+}
+
+/* Shared apply logic — used by both PDF and OCR paths.
+   Behaviour:
+   - If the new file has only canteen updates (no catering orders), we
+     NEVER wipe anything — canteen pax/time are simply applied on top.
+   - If the new file has catering orders AND existing catering orders are
+     present, we ASK the planner whether to MERGE (default) or REPLACE.
+   - If the schedule is empty, the new orders are added straight in.
+   - Merge deduplicates by (time, contact, address) and re-IDs new orders
+     to avoid collisions with existing IDs and assignments. */
+async function applyExtractedText(fullText, sourceLabel) {
+  const parsed         = parsePdfText(fullText);
+  const canteenUpdates = parseCanteenSummary(fullText, CANTEENS);
+
+  if (parsed.length === 0 && canteenUpdates.length === 0) {
+    const preview = fullText.substring(0, 800).replace(/\s+/g, " ");
+    console.log("===== EXTRACTED " + sourceLabel + " TEXT =====\n" + fullText + "\n===== END =====");
+    alert(
+      `Could not find any orders in this ${sourceLabel}.\n\n` +
+      "First 800 characters of the extracted text (also logged to browser console — open it with right-click → Inspect → Console):\n\n" +
+      preview + (fullText.length > 800 ? "..." : "") +
+      "\n\nIf the text looks reasonable, send Mark a screenshot of the console output so the parser can be tuned."
+    );
+    return false;
+  }
+
+  const existingCatering = orders.filter(o => !o.isCanteen).length;
+
+  // Decide whether to wipe existing catering before merging.
+  let replace = false;
+  if (parsed.length > 0 && existingCatering > 0) {
+    const lines = [];
+    if (parsed.length)         lines.push(`• ${parsed.length} new catering order${parsed.length===1?"":"s"}`);
+    if (canteenUpdates.length) lines.push(`• ${canteenUpdates.length} canteen meal update${canteenUpdates.length===1?"":"s"}`);
+    const ocrCaveat = sourceLabel === "image"
+      ? "\n\n⚠ OCR accuracy is lower than PDF — please verify each order after upload."
+      : "";
+    const ans = confirm(
+      `Found in this ${sourceLabel}:\n${lines.join("\n")}\n\n` +
+      `There are already ${existingCatering} catering orders on the schedule.\n\n` +
+      `OK   → MERGE (add new alongside existing; duplicates skipped)\n` +
+      `Cancel → REPLACE (wipe existing catering, use only the new ones)\n\n` +
+      `Either way, canteen entries get updated with the new pax/time and your driver/assignment state is kept (REPLACE clears assignments).${ocrCaveat}`
+    );
+    replace = !ans;
+  } else if (parsed.length > 0 && existingCatering === 0) {
+    // Fresh schedule — show a single confirmation, don't ask merge/replace
+    const lines = [];
+    if (parsed.length)         lines.push(`• ${parsed.length} catering order${parsed.length===1?"":"s"}`);
+    if (canteenUpdates.length) lines.push(`• ${canteenUpdates.length} canteen meal update${canteenUpdates.length===1?"":"s"}`);
+    const ocrCaveat = sourceLabel === "image"
+      ? "\n\n⚠ OCR accuracy is lower than PDF — please verify each order after upload."
+      : "";
+    if (!confirm(`Found in this ${sourceLabel}:\n${lines.join("\n")}\n\nContinue?${ocrCaveat}`)) return false;
+  } else if (canteenUpdates.length > 0 && parsed.length === 0) {
+    // Pure canteen update — no confirmation needed (or a very lightweight one)
+    if (!confirm(`Found ${canteenUpdates.length} canteen meal update${canteenUpdates.length===1?"":"s"} in this ${sourceLabel}.\n\nThe day's catering orders and your assignments stay untouched.\n\nApply?`)) return false;
+  }
+
+  if (replace) {
+    // Wipe catering + assignments + routeMode. Canteens kept.
+    for (let i = orders.length - 1; i >= 0; i--) {
+      if (!orders[i].isCanteen) orders.splice(i, 1);
+    }
+    assignments = {};
+    routeMode   = {};
+  }
+
+  // Add the catering orders. In merge mode, skip TRUE duplicates only.
+  // Same venue + same time but DIFFERENT pax or DIFFERENT menu items are
+  // legitimately different orders (e.g. Han Phyo Oo's Menu 1/2/3 at 11:00),
+  // so the fingerprint includes pax + type + the menu signature.
+  function orderFingerprint(o) {
+    return [
+      o.time,
+      String(o.contact || "").trim().toLowerCase(),
+      String(o.address || "").trim().toLowerCase(),
+      String(o.pax  || ""),
+      String(o.type || ""),
+      (o.menu || []).map(m => String(m).trim().toLowerCase()).join("|"),
+    ].join("##");
+  }
+  const existingFingerprints = new Set(
+    orders.filter(x => !x.isCanteen).map(orderFingerprint)
+  );
+  const usedIds = new Set(orders.map(o => o.id));
+  let addedCount = 0, skippedDupes = 0;
+  for (const o of parsed) {
+    const fp = orderFingerprint(o);
+    if (existingFingerprints.has(fp)) { skippedDupes++; continue; }
+    existingFingerprints.add(fp);
+    let id = o.id;
+    while (usedIds.has(id)) id++;
+    o.id = id;
+    usedIds.add(id);
+    o.region = regionOverrides[o.postal] || getRegion(o.postal);
+    orders.push(o);
+    addedCount++;
+  }
+
+  // Canteens: make sure today's are present, then apply pax/time updates.
+  mergeCanteensForDate(SCHEDULE_DATE);
+  const { updated, added: canteenAdded } = applyCanteenUpdates(canteenUpdates);
+
+  saveToCloud();
+  rerender();
+
+  const summary = [];
+  if (addedCount)   summary.push(`${addedCount} catering orders ${replace ? "loaded" : "added"}`);
+  if (skippedDupes) summary.push(`${skippedDupes} duplicate${skippedDupes===1?"":"s"} skipped`);
+  if (updated)      summary.push(`${updated} canteen meals updated`);
+  if (canteenAdded) summary.push(`${canteenAdded} extra canteen meals added`);
+  alert(`✓ ${summary.join("; ")}.`);
+  return true;
+}
+
+/* OCR an uploaded image (JPG/PNG/WebP), then run both parsers on the
+   extracted text. First call downloads ~33 MB of language models — slow
+   the first time, instant after that (browser caches). */
+async function processImage(file) {
+  if (typeof Tesseract === "undefined") {
+    alert("OCR engine still loading from the network. Please wait a few seconds and try again.");
+    return;
+  }
+  setSyncStatus("📷 Loading OCR engine…");
+  try {
+    const result = await Tesseract.recognize(file, "eng+chi_sim", {
+      logger: m => {
+        if (m.status === "loading language traineddata") {
+          setSyncStatus(`📷 Loading language: ${Math.round((m.progress || 0) * 100)}%`);
+        } else if (m.status === "initializing api" || m.status === "loaded language traineddata") {
+          setSyncStatus("📷 Preparing OCR…");
+        } else if (m.status === "recognizing text") {
+          setSyncStatus(`📷 Reading image: ${Math.round((m.progress || 0) * 100)}%`);
+        }
+      },
+    });
+    const fullText = result.data.text || "";
+    window._lastPdfText = fullText;
+    setSyncStatus("📷 OCR done — parsing…");
+    const ok = await applyExtractedText(fullText, "image");
+    if (!ok) setSyncStatus("💾 Saved on this device");
+  } catch (err) {
+    console.error(err);
+    alert("OCR failed: " + (err.message || err));
+    setSyncStatus("⚠ OCR failed");
+  }
+}
+
+/* Parse the LPH delivery report format. The PDF text comes out as one
+   line per text run; an "order block" looks like:
+       06:00 am, 140 pax (S.Buf自助餐)
+       Mark - 98178362
+       2 Chai Chee Dr, 469044
+       1)Propose
+       Breakfast 早餐菜单 (Please refer to the
+       attached menu 请参考附件菜单) */
+function parsePdfText(text) {
+  const result = [];
+  // Find every "HH:MM am/pm, NNN pax (...)" header and split the doc on those.
+  const headerRe = /(\d{1,2}):(\d{2})\s*(am|pm)?,?\s*(\d+)\s*pax\s*\(([^)]+)\)/gi;
+  const matches = [];
+  let m;
+  while ((m = headerRe.exec(text)) !== null) {
+    matches.push({ start: m.index });
+  }
+  if (matches.length === 0) return [];
+
+  for (let i = 0; i < matches.length; i++) {
+    const blockStart = matches[i].start;
+    const blockEnd   = i + 1 < matches.length ? matches[i+1].start : text.length;
+    const block      = text.substring(blockStart, blockEnd);
+    const order      = parseOrderBlock(block, i + 1);
+    if (order) result.push(order);
+  }
+  return result;
+}
+
+function parseOrderBlock(block, id) {
+  const lines = block.split("\n").map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return null;
+
+  // Sometimes the type label wraps across lines, e.g.
+  //   "10:00 am, 50 pax (Disp.Tray一次用自助"
+  //   "餐)"
+  // — so the closing ")" is on the next line. Merge lines into the header
+  // until the parens balance.
+  while (lines.length > 1) {
+    const opens  = (lines[0].match(/\(/g) || []).length;
+    const closes = (lines[0].match(/\)/g) || []).length;
+    if (opens <= closes) break;
+    lines[0] = lines[0] + lines[1];
+    lines.splice(1, 1);
+  }
+
+  // 1) Header line: time + pax + type
+  const h = lines[0].match(/(\d{1,2}):(\d{2})\s*(am|pm)?,?\s*(\d+)\s*pax\s*\(([^)]+)\)/i);
+  if (!h) return null;
+  let hh = parseInt(h[1], 10);
+  const ampm = (h[3] || "").toLowerCase();
+  if (ampm === "pm" && hh < 12) hh += 12;
+  if (ampm === "am" && hh === 12) hh = 0;
+  const time = String(hh).padStart(2, "0") + ":" + h[2];
+  const pax  = parseInt(h[4], 10);
+  const type = mapPdfType(h[5]);
+
+  // 2) Contact line (next non-empty after header)
+  const contactLine = lines[1] || "";
+  let contact = contactLine, phone = "";
+  const dash = contactLine.match(/^(.+?)\s*[-–—]\s*(.+)$/);
+  if (dash) { contact = dash[1].trim(); phone = dash[2].trim(); }
+
+  // 3) Address lines until a numbered menu item
+  const addrParts = [];
+  let menuStart = lines.length;
+  for (let i = 2; i < lines.length; i++) {
+    if (/^\d+\)/.test(lines[i])) { menuStart = i; break; }
+    addrParts.push(lines[i]);
+  }
+  const fullAddr   = addrParts.join(", ");
+  const postalM    = fullAddr.match(/\b(\d{6})\b/);
+  const postal     = postalM ? postalM[1] : "";
+  const address    = fullAddr.replace(/,?\s*\b\d{6}\b\s*$/, "").replace(/^\s*,/, "").trim();
+
+  // 4) Menu items + notes
+  // A non-numbered line is either a continuation of the current menu item OR
+  // a note. We detect notes by keyword prefixes that LPH commonly uses
+  // (Gold skirting, All Indian Vegetarian, Veg 素:, Label Unit, Drive down,
+  // Non-Spicy, No Legumes/Seafood, Menu 1, Unit:, etc). Once a note starts,
+  // every subsequent non-numbered line is part of the notes blob.
+  const NOTE_PREFIX = /^(Veg\s|All\s+Indian|All\s+Vegetarian|Gold\s|Drive\s|Non-|No\s+(Legumes|Seafood|Shellfish|Nuts|Spicy)|Label\s|Menu\s+\d|Unit\s*:|Veg\s*素)/i;
+  const menu = [];
+  const notesArr = [];
+  let current = "";
+  let inNotes = false;
+  for (let i = menuStart; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^PAGE\s+\d+\s+OF\s+\d+/i.test(line)) continue;
+    if (/^Delivery Order Report/i.test(line))  continue;
+    const numM = line.match(/^(\d+)\)\s*(.*)/);
+    if (numM) {
+      if (current) menu.push(current.trim());
+      current = numM[2];
+      inNotes = false;
+    } else if (inNotes || NOTE_PREFIX.test(line)) {
+      // start (or continue) the notes blob
+      if (current) { menu.push(current.trim()); current = ""; }
+      notesArr.push(line);
+      inNotes = true;
+    } else if (current) {
+      // continuation of current menu item (wrapped onto next line)
+      current += " " + line;
+    } else {
+      notesArr.push(line);
+      inNotes = true;
+    }
+  }
+  if (current) menu.push(current.trim());
+
+  return {
+    id, time, pax, type,
+    contact, phone, address, postal,
+    menu: menu.filter(Boolean),
+    notes: notesArr.join(" ").trim(),
+  };
+}
+
+/* Parse a short time string like "6am", "10.30am", "5.30pm", "10pm" into
+   "HH:MM" 24-h. Returns null if it doesn't look like a time. */
+function parseShortTimeStr(s) {
+  const m = String(s || "").toLowerCase().trim().match(/^(\d{1,2})(?:[.:](\d{1,2}))?\s*(am|pm)$/);
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const min = m[2] ? m[2].padStart(2, "0") : "00";
+  if (m[3] === "pm" && h < 12) h += 12;
+  if (m[3] === "am" && h === 12) h = 0;
+  return String(h).padStart(2, "0") + ":" + min;
+}
+
+/* ================================================================
+   CANTEEN SUMMARY PARSER
+   ----------------------------------------------------------------
+   The LPH delivery PDF's last page lists each canteen and the day's
+   meal pax. Example block in the PDF text:
+
+       SANMINA
+       2 Chai Chee Dr (469044)
+       out 4:45am  Breakfast (140pax) 6am  JQ
+       out 9:30am  Lunch (200pax) 10.30am  LW*
+       out 4:30pm  Dinner (50pax) 5.30pm  LW*
+
+   For each known canteen we find its name in the text and extract
+   every "Meal (Npax) HH(.MM)am/pm" line nearby. The result is a list
+   of {canteenId, mealName, pax, time} updates we then apply to the
+   day's order list — overriding the placeholder pax from CANTEENS.
+   ================================================================ */
+/* Pick the most distinctive word in a canteen's name to use as the PDF
+   lookup tag. Strips "(Cafeteria)" / "(...)" qualifiers and prefers the
+   LAST word, which is usually the brand name (e.g. "VIS Vanguard"→Vanguard,
+   "Sanmina (Cafeteria)"→Sanmina). A canteen object can override this by
+   setting `pdfTag` explicitly. */
+function canteenSearchTag(c) {
+  if (c.pdfTag) return c.pdfTag;
+  const cleaned = String(c.name || "").replace(/\([^)]*\)/g, " ").trim();
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  return words[words.length - 1] || cleaned;
+}
+
+function parseCanteenSummary(text, canteens) {
+  const results = [];
+  for (const c of canteens) {
+    const tag = canteenSearchTag(c);
+    if (!tag) continue;
+    const nameRe = new RegExp("\\b" + tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
+    const startMatch = nameRe.exec(text);
+    if (!startMatch) continue;
+    const startIdx = startMatch.index;
+
+    // Section ends at the next canteen name or end of text
+    let endIdx = text.length;
+    for (const other of canteens) {
+      if (other.id === c.id) continue;
+      const oTag = canteenSearchTag(other);
+      if (!oTag) continue;
+      const oRe = new RegExp("\\b" + oTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
+      const tail = text.substring(startIdx + tag.length);
+      const m = oRe.exec(tail);
+      if (m) {
+        const pos = startIdx + tag.length + m.index;
+        if (pos < endIdx) endIdx = pos;
+      }
+    }
+    const section = text.substring(startIdx, endIdx);
+
+    // Find every meal line: "Breakfast (140pax) 6am" etc.
+    const mealRe = /([A-Za-z]+)\s*\(\s*(\d+)\s*pax\s*\)\s*([\d.:]+\s*(?:am|pm))/gi;
+    let mm;
+    while ((mm = mealRe.exec(section)) !== null) {
+      const mealName = mm[1];
+      // Only accept recognised meal names so we don't false-positive on e.g.
+      // "Remarks" or random uppercase words
+      if (!/^(breakfast|brunch|lunch|tea|dinner|supper)$/i.test(mealName)) continue;
+      const pax  = parseInt(mm[2], 10);
+      const time = parseShortTimeStr(mm[3]);
+      if (!time || !pax) continue;
+      results.push({
+        canteenId: c.id,
+        mealName:  mealName,
+        pax, time,
+      });
+    }
+  }
+  return results;
+}
+
+/* Apply parsed canteen updates onto the live `orders` list. If a matching
+   auto-populated canteen order already exists for this date, override its
+   pax + time; otherwise add it. */
+function applyCanteenUpdates(updates) {
+  let updated = 0, added = 0;
+  let newIdCounter = -2000;
+  for (const upd of updates) {
+    const existing = orders.find(o =>
+      o.isCanteen &&
+      o.canteenId === upd.canteenId &&
+      String(o.mealName || "").toLowerCase() === upd.mealName.toLowerCase()
+    );
+    if (existing) {
+      existing.pax  = upd.pax;
+      if (upd.time) existing.time = upd.time;
+      updated++;
+    } else {
+      const c = CANTEENS.find(x => x.id === upd.canteenId);
+      if (!c) continue;
+      const o = {
+        id: newIdCounter--,
+        time: upd.time || "12:00",
+        pax: upd.pax,
+        type: c.type,
+        contact: c.name + " — " + upd.mealName,
+        phone: "",
+        address: c.address,
+        postal: c.postal,
+        menu: ["Refer to attached menu"],
+        notes: (c.notes || "") + (c.halal ? " · HALAL" : ""),
+        isCanteen: true,
+        canteenId: c.id,
+        mealName: upd.mealName,
+      };
+      o.region = regionOverrides[o.postal] || getRegion(o.postal);
+      orders.push(o);
+      added++;
+    }
+  }
+  return { updated, added };
+}
+
+function mapPdfType(typeStr) {
+  const s = (typeStr || "").toLowerCase();
+  // Order matters! More-specific markers must be checked first because
+  // Disp.Tray's Chinese name "一次用自助餐" contains "自助餐" (the S.Buf
+  // marker), and similar overlaps exist with other types.
+  if (s.includes("l.buf"))                                 return "L.Buf";
+  if (s.includes("m.buf"))                                 return "M.Buf";
+  if (s.includes("disp") || s.includes("一次用"))           return "Disp.Tray";
+  if (s.includes("bio") || s.includes("环保盒") || s.includes("bento")) return "Bio5";
+  if (s.includes("p.pkt") || s.includes("打包"))            return "P.Pkt";
+  if (s.includes("s.buf") || s.includes("自助餐"))          return "S.Buf";
+  return "S.Buf"; // default
+}
+
+/* --- 5. Pre-process orders (assign region) --- */
+orders.forEach(o => {
+  o.region = regionOverrides[o.postal] || getRegion(o.postal);
+});
+
+/* --- 6. Render unassigned orders --- */
+function renderOrderList() {
+  const list = document.getElementById("orderList");
+  const unassigned = orders.filter(o =>
+    !assignments[o.id] &&
+    (currentFilter === "all" || o.region === currentFilter)
+  );
+  document.getElementById("unassignedCount").textContent =
+    orders.filter(o => !assignments[o.id]).length;
+
+  if (unassigned.length === 0) {
+    if (orders.length === 0) {
+      list.innerHTML = `
+        <div class="empty-msg">
+          <strong>No orders for this date yet.</strong><br><br>
+          <button onclick="handlePdfUpload()" style="background:var(--primary);color:white;border:none;padding:8px 14px;border-radius:6px;cursor:pointer;font-weight:600">Upload Order PDF</button>
+          <br><span style="font-size:11px;color:var(--muted)">…or drag the PDF anywhere on this page</span>
+          <br><br>
+          <button onclick="loadSampleData()" style="background:#fff;color:var(--primary);border:1px solid var(--primary);padding:6px 12px;border-radius:6px;cursor:pointer;font-size:12px">Load Sample Data</button>
+        </div>`;
+    } else {
+      list.innerHTML = `
+        <div class="empty-msg">
+          All orders assigned for this view 🎉<br><br>
+          <button onclick="clearAllData()" style="background:#fff;color:var(--primary);border:1px solid var(--primary);padding:6px 12px;border-radius:6px;cursor:pointer;font-size:11px">Clear All Data</button>
+        </div>`;
+    }
+    return;
+  }
+  list.innerHTML = unassigned
+    .sort((a, b) => a.time.localeCompare(b.time))
+    .map(o => orderCardHTML(o))
+    .join("");
+
+  // Drag handlers
+  list.querySelectorAll(".order-card").forEach(el => {
+    el.addEventListener("dragstart", e => {
+      e.dataTransfer.setData("text/plain", el.dataset.id);
+      el.classList.add("dragging");
+    });
+    el.addEventListener("dragend", () => el.classList.remove("dragging"));
+    el.addEventListener("click", () => showOrderModal(parseInt(el.dataset.id, 10)));
+  });
+}
+
+function orderCardHTML(o) {
+  const t = TYPE_LABELS[o.type] || { tag: o.type, cls: "tag-buffet" };
+  const canteenBadge = o.isCanteen
+    ? `<span class="canteen-pill" title="Recurring canteen delivery">🏢 Canteen</span>`
+    : "";
+  const halalBadge = (o.notes || "").includes("HALAL")
+    ? `<span class="halal-pill" title="Halal">HALAL</span>`
+    : "";
+  return `
+    <div class="order-card region-${o.region} ${o.isCanteen ? "is-canteen" : ""}" draggable="true" data-id="${o.id}">
+      <div>
+        <span class="order-time">${o.time}</span>
+        <span class="order-tag ${t.cls}">${t.tag}</span>
+        <span class="region-pill region-${o.region}">${o.region}</span>
+        ${canteenBadge}${halalBadge}
+      </div>
+      <div style="margin-top:4px"><span class="order-pax">${o.pax} pax</span> — ${o.contact}</div>
+      <div class="order-meta">${o.address}, ${o.postal}</div>
+    </div>`;
+}
+
+/* --- 7. Render driver timeline --- */
+function renderTimeline() {
+  const tl = document.getElementById("timeline");
+
+  // Hour header (5am — 10pm)
+  const hours = [];
+  for (let h = 5; h <= 21; h++) hours.push(h);
+  let html = `<div class="driver-label" style="background:#f3f4f6">Driver</div>
+              <div class="timeline-hours">
+                ${hours.map(h => `<div class="hr">${formatHour(h)}</div>`).join("")}
+              </div>`;
+
+  // One row per driver
+  drivers.forEach(d => {
+    const sH = d.startHour ?? 6;
+    const eH = d.endHour   ?? 18;
+    const hoursLabel = `${String(sH).padStart(2,"0")}:00 – ${String(eH).padStart(2,"0")}:00`;
+    html += `<div class="driver-label">
+      <div style="flex:1; min-width:0">
+        <div class="driver-name" onclick="editDriver('${d.id}')" title="Click to edit name and working hours">${escapeAttr(d.name)}</div>
+        <div class="driver-hours">${hoursLabel}</div>
+      </div>
+      <button class="remove-driver" title="Remove driver" onclick="removeDriver('${d.id}')">✕</button>
+    </div>`;
+    // Off-duty bands behind the timeline blocks
+    const dayStart = 5 * 60;
+    const dayEnd   = 22 * 60;
+    const totalMin = dayEnd - dayStart;
+    const startMin = sH * 60;
+    const endMin   = eH * 60;
+    const bandsHtml = `
+      ${startMin > dayStart ? `<div class="off-duty" style="left:0; width:${(startMin - dayStart)/totalMin*100}%"></div>` : ""}
+      ${endMin   < dayEnd   ? `<div class="off-duty" style="left:${(endMin - dayStart)/totalMin*100}%; right:0"></div>` : ""}
+    `;
+    html += `<div class="driver-row" data-driver="${d.id}" id="row-${d.id}">
+      ${bandsHtml}${blocksForDriverHTML(d.id)}
+    </div>`;
+  });
+
+  tl.innerHTML = html;
+
+  // Drop targets: each driver row — accepts single or comma-separated IDs
+  document.querySelectorAll(".driver-row").forEach(row => {
+    row.addEventListener("dragover", e => { e.preventDefault(); row.classList.add("drop-target"); });
+    row.addEventListener("dragleave", () => row.classList.remove("drop-target"));
+    row.addEventListener("drop", e => {
+      e.preventDefault();
+      row.classList.remove("drop-target");
+      parseIds(e.dataTransfer.getData("text/plain"))
+        .forEach(id => { assignments[id] = row.dataset.driver; });
+      saveToCloud();
+      rerender();
+    });
+  });
+
+  // Make timeline blocks draggable — they may carry multiple order IDs (a group)
+  document.querySelectorAll(".timeline-block").forEach(el => {
+    el.addEventListener("dragstart", e => {
+      e.dataTransfer.setData("text/plain", el.dataset.ids);
+      el.classList.add("dragging");
+      e.stopPropagation();
+    });
+    el.addEventListener("dragend", () => el.classList.remove("dragging"));
+  });
+}
+
+/* Parse "12" or "12,15" → [12, 15] */
+function parseIds(s) {
+  return (s || "").split(",")
+    .map(x => parseInt(x, 10))
+    .filter(n => !isNaN(n));
+}
+
+/* Two orders count as the same venue / combined trip if they share either
+   the same postal code OR the same normalised address — and their serve
+   times are within 60 minutes (so e.g. two 11:30 orders to one office
+   collapse, but a 6am breakfast and 12pm lunch at the same place stay
+   separate trips). */
+function normaliseAddress(addr) {
+  return (addr || "").toLowerCase().replace(/[\s,.\-]+/g, " ").trim();
+}
+function sameVenue(a, b) {
+  if (Math.abs(timeToMin(a.time) - timeToMin(b.time)) > 60) return false;
+  if (a.postal && b.postal && a.postal === b.postal) return true;
+  return normaliseAddress(a.address) === normaliseAddress(b.address);
+}
+
+/* Returns { groups, ranges } for a driver. A "group" is a set of orders that
+   are at the same venue at roughly the same time — these are delivered in
+   one combined trip (one block on the timeline). */
+function planDriver(driverId) {
+  const driverOrders = orders.filter(o => assignments[o.id] === driverId);
+  driverOrders.sort((a, b) => a.time.localeCompare(b.time));
+
+  const ranges = driverOrders.map(o => {
+    const serve   = timeToMin(o.time);
+    const setup   = SETUP_TIME[o.type] || 15;
+    const handov  = HANDOVER_TIME[o.type] || 10;
+    return { o, serve, setup, handov, arrive: serve - setup, leave: serve + handov };
+  });
+
+  if (ranges.length === 0) return { ranges: [], groups: [] };
+
+  /* Build groups by walking the sorted list and merging same-venue items. */
+  const groups = [];
+  let cur = null;
+  for (const r of ranges) {
+    if (cur && cur.items.some(it => sameVenue(it.o, r.o))) {
+      cur.items.push(r);
+    } else {
+      cur = { items: [r] };
+      groups.push(cur);
+    }
+  }
+  groups.forEach(g => {
+    g.arrive   = Math.min(...g.items.map(x => x.arrive));
+    g.leave    = Math.max(...g.items.map(x => x.leave));
+    g.serve    = Math.min(...g.items.map(x => x.serve));
+    g.region   = g.items[0].o.region;
+    g.postal   = g.items[0].o.postal;
+    g.contact  = g.items[0].o.contact;
+    g.address  = g.items[0].o.address;
+    g.totalPax = g.items.reduce((s, x) => s + x.o.pax, 0);
+    g.types    = [...new Set(g.items.map(x => x.o.type))];
+    g.conflict = false;
+    g.conflictReason = "";
+  });
+
+  /* First group: kitchen → venue. */
+  const firstTravelFromKitchen = TRAVEL_TIME[KITCHEN_REGION]?.[groups[0].region] ?? 30;
+  groups[0].pickupAt   = groups[0].arrive - firstTravelFromKitchen;
+  groups[0].viaKitchen = true;
+
+  /* Between groups: route mode is a planner choice (direct = carry, kitchen = return).
+     Default = direct (more accurate to typical operations and to freshness reality).
+     The planner can click the chip to toggle. */
+  for (let i = 0; i < groups.length - 1; i++) {
+    const a = groups[i], b = groups[i + 1];
+    const direct = TRAVEL_TIME[a.region]?.[b.region] ?? 30;
+    const kitchen =
+        (TRAVEL_TIME[a.region]?.[KITCHEN_REGION] ?? 30)
+      + KITCHEN_RELOAD_MIN
+      + (TRAVEL_TIME[KITCHEN_REGION]?.[b.region] ?? 30);
+    const gap = b.arrive - a.leave;
+
+    b.canKitchen   = gap >= kitchen;   // is a kitchen detour even feasible?
+    const userChose = routeMode[routeKey(driverId, b)];
+    const useKitchen = (userChose === "kitchen") && b.canKitchen;
+
+    if (useKitchen) {
+      b.viaKitchen = true;
+      b.pickupAt = b.arrive - (TRAVEL_TIME[KITCHEN_REGION]?.[b.region] ?? 30);
+    } else if (gap >= direct) {
+      b.viaKitchen = false;
+      b.pickupAt = a.pickupAt;     // food has been in van since previous pickup
+    } else {
+      b.viaKitchen = false;
+      b.pickupAt = a.pickupAt;
+      const lateBy = direct - gap;
+      a.conflict = true; b.conflict = true;
+      let reason;
+      if (a.serve === b.serve) {
+        // Both orders are at the same serve time but different addresses.
+        // No driver can physically be in two places at once.
+        reason = `Two ${minToTime(a.serve)} deliveries to DIFFERENT addresses on the same driver — impossible to do both at the same time. Reassign one to another driver, or move one's serve time.`;
+      } else {
+        reason = `From ${minToTime(a.serve)} ${a.region} → ${minToTime(b.serve)} ${b.region}: needs ~${direct} min travel, driver would be ${lateBy} min late for setup.`;
+      }
+      a.conflictReason = a.conflictReason ? a.conflictReason + " | " + reason : reason;
+      b.conflictReason = b.conflictReason ? b.conflictReason + " | " + reason : reason;
+    }
+  }
+
+  /* Working-hours check: any group that lands outside the driver's hours
+     is flagged as a conflict so the planner notices. */
+  const driverObj = drivers.find(d => d.id === driverId);
+  if (driverObj) {
+    const startMin = (driverObj.startHour ?? 0) * 60;
+    const endMin   = (driverObj.endHour   ?? 24) * 60;
+    groups.forEach(g => {
+      if (g.arrive < startMin || g.leave > endMin) {
+        g.conflict = true;
+        const hrs = `${String(driverObj.startHour ?? 6).padStart(2,"0")}:00–${String(driverObj.endHour ?? 18).padStart(2,"0")}:00`;
+        const reason = `Outside working hours (${hrs})`;
+        g.conflictReason = g.conflictReason ? g.conflictReason + " | " + reason : reason;
+      }
+    });
+  }
+
+  /* Detect overlapping groups (different venues on the same driver whose
+     time windows collide). Each group records its position within the
+     overlap cluster so the renderer can stack them vertically and show a
+     badge like "⚠ 1/2" / "⚠ 2/2". The cluster's combined order IDs are
+     stored on every group so a click anywhere in the cluster shows all
+     overlapping orders together. */
+  groups.forEach((g, i) => {
+    const overlapping = [g];
+    for (let j = 0; j < groups.length; j++) {
+      if (j === i) continue;
+      if (groups[i].arrive < groups[j].leave && groups[j].arrive < groups[i].leave) {
+        overlapping.push(groups[j]);
+      }
+    }
+    overlapping.sort((a, b) => a.arrive - b.arrive || a.serve - b.serve);
+    g.overlapIndex      = overlapping.indexOf(g);
+    g.overlapTotal      = overlapping.length;
+    g.overlapClusterIds = overlapping.flatMap(og => og.items.map(it => it.o.id));
+  });
+
+  /* Per-item van time + freshness — items in a group share pickupAt. */
+  groups.forEach(g => {
+    g.items.forEach(item => {
+      item.pickupAt   = g.pickupAt;
+      item.viaKitchen = g.viaKitchen;
+      item.vanMinutes = item.serve - g.pickupAt;
+      const max = MAX_VAN_MIN[item.o.type] || 90;
+      if (item.vanMinutes > max + 30) item.freshness = "bad";
+      else if (item.vanMinutes > max)  item.freshness = "warn";
+      else                              item.freshness = "ok";
+      if (g.conflict) {
+        item.conflict = true;
+        item.conflictReason = g.conflictReason;
+      } else {
+        item.conflict = false;
+        item.conflictReason = "";
+      }
+    });
+    /* Group-level worst freshness */
+    if (g.items.some(x => x.freshness === "bad"))      g.freshness = "bad";
+    else if (g.items.some(x => x.freshness === "warn")) g.freshness = "warn";
+    else                                                 g.freshness = "ok";
+  });
+
+  return { ranges, groups };
+}
+
+function blocksForDriverHTML(driverId) {
+  const { groups } = planDriver(driverId);
+  const dayStart = 5 * 60;
+  const dayEnd   = 22 * 60;
+  const totalMin = dayEnd - dayStart;
+
+  /* Render one block per GROUP. If multiple groups overlap on this driver,
+     stack them vertically with a visible 12-px gap between halves so the
+     planner immediately sees there's more than one delivery. */
+  let html = groups.map(g => {
+    const leftPct  = ((g.arrive - dayStart) / totalMin) * 100;
+    const widthPct = ((g.leave - g.arrive) / totalMin) * 100;
+    const earliestServe = Math.min(...g.items.map(x => x.serve));
+    const setupSpan = earliestServe - g.arrive;
+    const setupPct  = (setupSpan / (g.leave - g.arrive)) * 100;
+
+    // Vertical stacking when overlapping
+    const N = g.overlapTotal || 1;
+    let sliceTop, sliceH;
+    if (N > 1) {
+      const ROW_USABLE = 76;          // out of 80px driver-row
+      const TOP_PAD    = 2;
+      const GAP        = 10;          // visible gap between halves
+      sliceH = Math.floor((ROW_USABLE - GAP * (N - 1)) / N);
+      sliceTop = TOP_PAD + (g.overlapIndex || 0) * (sliceH + GAP);
+    } else {
+      sliceTop = 8;
+      sliceH   = 64;
+    }
+
+    const isSameVenueStack = g.items.length > 1;
+    const isOverlap        = N > 1;
+    const firstItem        = g.items[0];
+    const cls = [
+      "timeline-block",
+      "block-" + g.region,
+      g.conflict ? "conflict" : "",
+      g.freshness === "warn" ? "freshness-warn" : "",
+      g.freshness === "bad"  ? "freshness-bad"  : "",
+      isOverlap ? "overlap" : "",
+    ].filter(Boolean).join(" ");
+
+    const reasons = [];
+    if (isOverlap) reasons.push(`⚠ ${N} deliveries to DIFFERENT addresses overlap on this driver — click for details`);
+    if (g.conflict) reasons.push("⚠ " + g.conflictReason);
+    if (g.freshness !== "ok") reasons.push(`🌡 Food has been in van too long for at least one order in this trip`);
+    const tip = reasons.length ? `title="${reasons.join(" | ").replace(/"/g,'&quot;')}"` : "";
+
+    const types         = g.types.map(t => (TYPE_LABELS[t]||{tag:t}).tag).join("+");
+    const stackBadge    = isSameVenueStack
+      ? `<span style="background:rgba(0,0,0,0.30); padding:1px 6px; border-radius:8px; margin-left:4px; font-size:10px">×${g.items.length}</span>`
+      : "";
+    // Badge sits at the LEFT edge for narrow stacked blocks so it stays visible
+    const overlapBadge  = isOverlap
+      ? `<span style="position:absolute; top:-8px; left:4px; background:#dc2626; color:white; padding:1px 6px; border-radius:9px; font-size:10px; font-weight:700; box-shadow:0 1px 3px rgba(0,0,0,0.3); z-index:2">⚠ ${(g.overlapIndex||0)+1}/${N}</span>`
+      : "";
+    const freshIcon     = g.freshness === "bad" ? "🌡⚠" : (g.freshness === "warn" ? "🌡" : "");
+    const ownIdsCSV     = g.items.map(x => x.o.id).join(",");
+    const clusterIdsCSV = (g.overlapClusterIds || g.items.map(x => x.o.id)).join(",");
+    const contactLbl    = isSameVenueStack
+      ? `${g.contact} <span style="opacity:.85">+${g.items.length - 1} more</span>`
+      : g.contact;
+    const serveTimes    = isSameVenueStack
+      ? [...new Set(g.items.map(x => x.o.time))].join("/")
+      : firstItem.o.time;
+
+    // Reduce font size if vertically stacked
+    const fontStyle = N > 1 ? "font-size:10px; line-height:1.15" : "";
+
+    const isCanteenBlock = g.items.some(it => it.o.isCanteen);
+    const canteenIcon    = isCanteenBlock ? "🏢 " : "";
+    return `
+      <div class="${cls}"
+           ${tip}
+           draggable="true"
+           data-ids="${ownIdsCSV}"
+           style="left:${leftPct}%; width:${widthPct}%; top:${sliceTop}px; height:${sliceH}px; ${fontStyle}"
+           onclick="showGroupModal('${clusterIdsCSV}')">
+        <div class="setup-bar" style="width:${setupPct}%"></div>
+        ${overlapBadge}
+        <button class="unassign-x" onclick="event.stopPropagation(); unassignGroup('${ownIdsCSV}')" title="Unassign">✕</button>
+        <div class="label-line">${canteenIcon}${serveTimes} • ${g.totalPax}px ${types}${stackBadge} ${freshIcon}</div>
+        <div class="meta-line">${contactLbl} — ${g.address.split(",")[0]}</div>
+      </div>`;
+  }).join("");
+
+  /* Travel chip between consecutive groups — clickable to toggle direct/kitchen */
+  for (let i = 0; i < groups.length - 1; i++) {
+    const a = groups[i], b = groups[i + 1];
+    const direct = TRAVEL_TIME[a.region]?.[b.region] ?? 30;
+    const gapStart = a.leave;
+    const gapEnd   = b.arrive;
+    if (gapEnd <= gapStart) continue;
+    const leftPct  = ((gapStart - dayStart) / totalMin) * 100;
+    const widthPct = ((gapEnd - gapStart) / totalMin) * 100;
+    const viaKitchen = b.viaKitchen;
+    const tight = (gapEnd - gapStart) < direct;
+    const canToggle = b.canKitchen; // only allow toggle if kitchen detour fits
+    const cls = "travel-chip " + (viaKitchen ? "via-kitchen" : "")
+              + (tight ? " tight" : "")
+              + (canToggle ? " clickable" : "");
+    const icon = tight ? "⚠" : (viaKitchen ? "🍳" : "🚐");
+    const label = tight ? `${direct}m late` : (viaKitchen ? `via kitchen` : `carry ${direct}m`);
+    const tipText = viaKitchen
+      ? `Driver returns to kitchen for fresh load. Click to switch to "carry from previous pickup".`
+      : (canToggle
+          ? `Driver carries next stop's food in van (loaded with previous stop). Click to switch to "via kitchen" — gap of ${gapEnd-gapStart} min allows the detour.`
+          : `Driver carries next stop's food in van. Gap (${gapEnd-gapStart} min) too tight for kitchen detour.`);
+    const onclick = canToggle ? `onclick="toggleRouteMode('${routeKey(driverId, b).replace(/'/g, "\\'")}')"` : "";
+    html += `<div class="${cls.trim()}" ${onclick} style="left:${leftPct}%; width:${widthPct}%;" title="${tipText.replace(/"/g,'&quot;')}">${icon} ${label}</div>`;
+  }
+
+  return html;
+}
+
+/* Click chip to switch a single transition between direct (carry) and via-kitchen */
+function toggleRouteMode(key) {
+  routeMode[key] = (routeMode[key] === "kitchen") ? "direct" : "kitchen";
+  saveToCloud();
+  rerender();
+}
+
+function timeToMin(t) {
+  const [h, m] = t.split(":").map(Number);
+  return h * 60 + m;
+}
+function formatHour(h) {
+  const ampm = h >= 12 ? "pm" : "am";
+  const hh = ((h + 11) % 12) + 1;
+  return `${hh}${ampm}`;
+}
+
+/* --- 8. Driver controls --- */
+function addDriver() {
+  const input = document.getElementById("newDriverName");
+  const name = input.value.trim();
+  if (!name) { alert("Type a driver name first"); return; }
+  drivers.push({ id: "d" + Date.now(), name, startHour: 6, endHour: 18 });
+  input.value = "";
+  saveDriverPrefs();
+  saveToCloud();
+  rerender();
+}
+
+function escapeAttr(s) {
+  return String(s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+/* Click a driver's name to edit name + working hours via two prompts.
+   Quick and reliable; we can replace with a styled modal later. */
+function editDriver(id) {
+  const d = drivers.find(x => x.id === id);
+  if (!d) return;
+  const newName = prompt("Driver name:", d.name);
+  if (newName === null) return;          // user cancelled
+  const cur = `${String(d.startHour ?? 6).padStart(2,"0")}:00-${String(d.endHour ?? 18).padStart(2,"0")}:00`;
+  const newHours = prompt("Working hours (24-h, e.g. 06:00-18:00):", cur);
+  if (newHours === null) return;
+  const m = newHours.match(/^(\d{1,2})(?::\d{0,2})?\s*[-–to]+\s*(\d{1,2})(?::\d{0,2})?$/i);
+  if (!m) {
+    alert("Couldn't parse hours. Format: 06:00-18:00 (or just 6-18). No change made.");
+    return;
+  }
+  const sH = Math.max(0, Math.min(24, parseInt(m[1], 10)));
+  const eH = Math.max(0, Math.min(24, parseInt(m[2], 10)));
+  if (eH <= sH) { alert("End hour must be after start hour. No change made."); return; }
+  d.name = newName.trim() || d.name;
+  d.startHour = sH;
+  d.endHour   = eH;
+  saveDriverPrefs();
+  saveToCloud();
+  rerender();
+}
+
+/* Restore the original 6 drivers (Zhong Yu, Xue Hui, Wang Jian, Jin Qi,
+   Han Yu, Lu Wei at 06:00-18:00). Useful if the planner wants to undo
+   custom changes. */
+function resetDriverPrefs() {
+  if (!confirm("Reset driver list to factory defaults (6 drivers, 06:00-18:00)?\n\nYour edits to names and working hours will be lost. Today's order assignments stay.")) return;
+  try { localStorage.removeItem(DRIVER_PREFS_KEY); } catch {}
+  drivers.length = 0;
+  FACTORY_DRIVERS.forEach(d => drivers.push({ ...d }));
+  // Drop assignments to drivers that no longer exist
+  Object.keys(assignments).forEach(oid => {
+    if (!drivers.find(d => d.id === assignments[oid])) delete assignments[oid];
+  });
+  saveToCloud();
+  rerender();
+}
+function removeDriver(id) {
+  if (!confirm("Remove this driver? Their orders will become unassigned.")) return;
+  // drivers is a const (mutated). Filter via splice to keep ref.
+  for (let i = drivers.length - 1; i >= 0; i--) {
+    if (drivers[i].id === id) drivers.splice(i, 1);
+  }
+  Object.keys(assignments).forEach(oid => {
+    if (assignments[oid] === id) delete assignments[oid];
+  });
+  saveDriverPrefs();
+  saveToCloud();
+  rerender();
+}
+function unassign(orderId) {
+  delete assignments[orderId];
+  saveToCloud();
+  rerender();
+}
+function clearAssignments() {
+  if (!confirm("Unassign all orders?")) return;
+  assignments = {};
+  saveToCloud();
+  rerender();
+}
+
+/* --- 9. Smart auto-assign — respects setup, travel, handover, working
+   hours, and groups same-venue orders onto the SAME driver. --- */
+function autoAssign() {
+  if (drivers.length === 0) { alert("Add at least one driver first."); return; }
+  assignments = {};
+
+  // Track each driver's last job — region, leaveAt clock-time, and a copy
+  // of the last order (so we can detect same-venue stacking).
+  const last = {};
+  drivers.forEach(d => { last[d.id] = null; });
+
+  const sorted = [...orders].sort((a, b) => a.time.localeCompare(b.time));
+  const unplaced = [];
+
+  for (const o of sorted) {
+    const serve  = timeToMin(o.time);
+    const setup  = SETUP_TIME[o.type] || 15;
+    const handov = HANDOVER_TIME[o.type] || 10;
+    const arrive = serve - setup;
+    const leave  = serve + handov;
+
+    // (1) Same-venue stacking — if any driver's previous order is at the
+    // same venue/time as this one, attach to that driver as one combined trip.
+    let stackDriver = null;
+    for (const d of drivers) {
+      const prev = last[d.id];
+      if (prev && prev.order && sameVenue(prev.order, o)) { stackDriver = d; break; }
+    }
+    if (stackDriver) {
+      assignments[o.id] = stackDriver.id;
+      // last.leaveAt becomes the later of the two (combined trip leaves last)
+      const prev = last[stackDriver.id];
+      last[stackDriver.id] = {
+        region: o.region,
+        leaveAt: Math.max(prev.leaveAt, leave),
+        order: o,
+      };
+      continue;
+    }
+
+    // (2) Standard scoring — pick the driver with lowest travel time who
+    //     is feasible (can reach in time AND order falls within their hours).
+    let bestDriver = null, bestScore = Infinity;
+    for (const d of drivers) {
+      // Working-hours hard constraint
+      const startMin = ((d.startHour ?? 0) | 0) * 60;
+      const endMin   = ((d.endHour   ?? 24) | 0) * 60;
+      if (arrive < startMin || leave > endMin) continue;
+
+      const prev = last[d.id];
+      let score;
+      if (!prev) {
+        score = 0;
+      } else {
+        const travel = TRAVEL_TIME[prev.region]?.[o.region] ?? 30;
+        const earliestArrival = prev.leaveAt + travel;
+        if (earliestArrival > arrive) { score = Infinity; }
+        else {
+          const idle = arrive - earliestArrival;
+          score = travel + idle * 0.1;
+        }
+      }
+      if (score < bestScore) { bestScore = score; bestDriver = d; }
+    }
+
+    if (bestDriver && bestScore !== Infinity) {
+      assignments[o.id] = bestDriver.id;
+      last[bestDriver.id] = { region: o.region, leaveAt: leave, order: o };
+    } else {
+      unplaced.push(o);
+    }
+  }
+
+  saveToCloud();
+  rerender();
+
+  if (unplaced.length > 0) {
+    alert(`Auto-assigned ${Object.keys(assignments).length} orders.\n\n${unplaced.length} order(s) could not be placed without a conflict — they're left in the unassigned list. You may need to add another driver, or accept a tight schedule and assign them manually:\n\n` +
+      unplaced.map(o => `• ${o.time} — ${o.contact} (${o.region})`).join("\n"));
+  }
+}
+
+/* --- 10. Modal helpers --- */
+function showGroupModal(idsCSV) {
+  const ids = parseIds(idsCSV);
+  if (ids.length <= 1) { showOrderModal(ids[0]); return; }
+  const items = ids.map(id => orders.find(o => o.id === id)).filter(Boolean);
+  if (items.length === 0) return;
+  const first = items[0];
+  const totalPax = items.reduce((s, o) => s + o.pax, 0);
+
+  // Are all orders at the same venue? If so, this is a combined trip.
+  // Otherwise it's overlapping deliveries on the same driver.
+  const allSameVenue = items.every(o => sameVenue(first, o));
+
+  let header, banner;
+  if (allSameVenue) {
+    header = `Combined trip — ${items.length} orders, ${totalPax} pax total`;
+    banner = `
+      <p style="color:var(--muted); margin:4px 0">Same venue: <strong>${escapeHtml(first.address)}, ${escapeHtml(first.postal)}</strong></p>
+      <p style="margin:8px 0; padding:8px 10px; background:#ecfdf5; border-radius:6px">
+        ✅ These orders go in <strong>one trip</strong> — same van load, no extra travel.
+      </p>`;
+  } else {
+    header = `⚠ ${items.length} deliveries scheduled at the same time on this driver`;
+    banner = `
+      <p style="margin:8px 0; padding:10px 12px; background:#fef2f2; border:1px solid #fecaca; border-radius:6px">
+        ⚠ <strong>${items.length} different addresses</strong> at overlapping times. The driver cannot do all of these on time. Either reassign one to a free driver, push a serve time, or call the customer to expect a slight delay.
+      </p>`;
+  }
+
+  // Each order gets its own card showing time, address, contact, phone, menu preview.
+  const list = items.map(o => `
+    <div style="border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin-bottom:8px; background:#fafbfc">
+      <div style="display:flex; justify-content:space-between; align-items:baseline">
+        <strong style="font-size:14px">${escapeHtml(o.time)} — ${o.pax} pax ${(TYPE_LABELS[o.type]||{tag:o.type}).tag}</strong>
+        <span class="region-pill region-${o.region}" style="font-size:10px">${o.region}</span>
+      </div>
+      <div style="margin-top:4px"><strong>${escapeHtml(o.contact)}</strong> · ${escapeHtml(o.phone || "—")}</div>
+      <div style="color:var(--muted); font-size:12px; margin-top:2px">${escapeHtml(o.address)}, ${escapeHtml(o.postal || "")}</div>
+      <div style="margin-top:6px">
+        <button onclick="showOrderModal(${o.id})" style="background:white; border:1px solid var(--border); padding:4px 10px; border-radius:5px; font-size:12px; cursor:pointer">View menu &amp; notes</button>
+      </div>
+    </div>`).join("");
+
+  document.getElementById("modalContent").innerHTML = `
+    <h2 style="margin-bottom:8px">${header}</h2>
+    ${banner}
+    ${list}
+    <button class="modal-close" onclick="closeModal()">Close</button>`;
+  document.getElementById("modalBackdrop").classList.add("show");
+}
+
+function unassignGroup(idsCSV) {
+  const ids = parseIds(idsCSV);
+  if (ids.length <= 1) { unassign(ids[0]); return; }
+  if (!confirm(`Unassign all ${ids.length} orders to this venue?`)) return;
+  ids.forEach(id => delete assignments[id]);
+  saveToCloud();
+  rerender();
+}
+
+function showOrderModal(orderId) {
+  const o = orders.find(x => x.id === orderId);
+  if (!o) return;
+  const t = TYPE_LABELS[o.type] || { tag: o.type };
+  const setup   = SETUP_TIME[o.type] || 15;
+  const handov  = HANDOVER_TIME[o.type] || 10;
+  const arriveTime = minToTime(timeToMin(o.time) - setup);
+  const leaveTime  = minToTime(timeToMin(o.time) + handov);
+  const driver = drivers.find(d => d.id === assignments[o.id]);
+
+  // If assigned, show neighbouring groups + travel feasibility + food freshness
+  let neighbourInfo = "";
+  if (driver) {
+    const { groups } = planDriver(driver.id);
+    const myGroupIdx = groups.findIndex(g => g.items.some(it => it.o.id === o.id));
+    const myGroup    = groups[myGroupIdx];
+    const me         = myGroup ? myGroup.items.find(it => it.o.id === o.id) : null;
+    const prevGroup  = myGroupIdx > 0 ? groups[myGroupIdx - 1] : null;
+    const nextGroup  = myGroupIdx < groups.length - 1 ? groups[myGroupIdx + 1] : null;
+    const lines = [];
+
+    // Stack-mate notice
+    if (myGroup && myGroup.items.length > 1) {
+      const others = myGroup.items.filter(it => it.o.id !== o.id);
+      lines.push(`<div style="padding:6px 10px; background:#eff6ff; border-radius:6px; margin-top:4px">
+        🚚 <strong>Combined trip</strong> with ${others.length} other order(s) at this venue:
+        ${others.map(it => `<br>&nbsp;&nbsp;• ${it.o.time} — ${it.o.pax} pax ${(TYPE_LABELS[it.o.type]||{tag:it.o.type}).tag} (${it.o.contact})`).join("")}
+      </div>`);
+    }
+
+    // Food freshness
+    if (me) {
+      const max = MAX_VAN_MIN[o.type];
+      const bg = me.freshness === "ok" ? "#ecfdf5" : (me.freshness === "warn" ? "#fffbeb" : "#fef2f2");
+      const icon = me.freshness === "ok" ? "✅" : (me.freshness === "warn" ? "⚠" : "🌡⚠");
+      lines.push(`<div style="padding:6px 10px; background:${bg}; border-radius:6px; margin-top:4px">
+        ${icon} <strong>Food freshness</strong> — Loaded in van at <strong>${minToTime(me.pickupAt)}</strong>${me.viaKitchen ? " (fresh from kitchen)" : " (carried with previous trip)"}.
+        Time in van until serve: <strong>${me.vanMinutes} min</strong> (recommended max ${max} min for ${TYPE_LABELS[o.type].tag}).
+      </div>`);
+    }
+
+    if (prevGroup) {
+      const travel = TRAVEL_TIME[prevGroup.region]?.[o.region] ?? 30;
+      const need = timeToMin(o.time) - setup;
+      const earliestHere = prevGroup.leave + travel;
+      const ok = earliestHere <= need;
+      lines.push(`<div style="padding:6px 10px; background:${ok?'#ecfdf5':'#fef2f2'}; border-radius:6px; margin-top:4px">
+        ${ok?'✅':'⚠'} <strong>From previous stop</strong> (${minToTime(prevGroup.serve)} ${prevGroup.region}): ~${travel} min travel direct.
+        Earliest arrival here: <strong>${minToTime(earliestHere)}</strong>.
+        Setup needs to start by: <strong>${minToTime(need)}</strong>.
+        ${ok ? `Buffer: ${need - earliestHere} min.` : `<strong>Late by ${earliestHere - need} min.</strong>`}
+      </div>`);
+    }
+    if (nextGroup) {
+      const travel = TRAVEL_TIME[o.region]?.[nextGroup.region] ?? 30;
+      const nextNeed = nextGroup.arrive;
+      const earliestNext = (myGroup?myGroup.leave:timeToMin(o.time)+handov) + travel;
+      const ok = earliestNext <= nextNeed;
+      const kitchenSwing = nextGroup.viaKitchen ? "Driver swings via kitchen — next stop's food is fresh." : "Direct route — next stop's food rides in van.";
+      lines.push(`<div style="padding:6px 10px; background:${ok?'#ecfdf5':'#fef2f2'}; border-radius:6px; margin-top:4px">
+        ${ok?'✅':'⚠'} <strong>To next stop</strong> (${minToTime(nextGroup.serve)} ${nextGroup.region}): ~${travel} min travel direct. ${kitchenSwing}
+        Earliest arrival there: <strong>${minToTime(earliestNext)}</strong>.
+        Next setup needs to start by <strong>${minToTime(nextNeed)}</strong>.
+        ${ok ? `Buffer: ${nextNeed - earliestNext} min.` : `<strong>Late by ${earliestNext - nextNeed} min.</strong>`}
+      </div>`);
+    }
+    neighbourInfo = lines.join("");
+  }
+
+  document.getElementById("modalContent").innerHTML = `
+    <h2>${o.time} — ${o.pax} pax (${t.tag})</h2>
+    <p style="margin:4px 0"><strong>${o.contact}</strong> · ${o.phone}</p>
+    <p style="margin:4px 0">${o.address}, <strong>${o.postal}</strong> <span class="region-pill region-${o.region}">${o.region}</span></p>
+    <p style="margin:4px 0; color:var(--muted)">Arrive by <strong>${arriveTime}</strong> (${setup} min setup) → serve <strong>${o.time}</strong> → can leave <strong>${leaveTime}</strong></p>
+    <p style="margin:4px 0">Assigned to: <strong>${driver ? driver.name : "— Unassigned —"}</strong></p>
+    ${neighbourInfo}
+    <h3 style="margin-bottom:6px">Menu</h3>
+    <div class="menu-list">
+      ${o.menu.map((m,i) => `${i+1}) ${m}`).join("<br>")}
+    </div>
+    ${o.notes ? `<h3 style="margin-bottom:6px">Notes</h3><div class="menu-list">${o.notes}</div>` : ""}
+    <button class="modal-close" onclick="closeModal()">Close</button>
+  `;
+  document.getElementById("modalBackdrop").classList.add("show");
+}
+function closeModal() {
+  document.getElementById("modalBackdrop").classList.remove("show");
+}
+function minToTime(min) {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+}
+
+/* --- 11. Filter buttons --- */
+document.getElementById("filterBar").addEventListener("click", e => {
+  if (e.target.tagName !== "BUTTON") return;
+  document.querySelectorAll("#filterBar button").forEach(b => b.classList.remove("active"));
+  e.target.classList.add("active");
+  currentFilter = e.target.dataset.filter;
+  renderOrderList();
+});
+
+/* --- 12. Make unassigned panel a drop target (drag block back to unassign) --- */
+(function setupUnassignDrop() {
+  const list = document.getElementById("orderList");
+  list.addEventListener("dragover", e => {
+    e.preventDefault();
+    list.classList.add("drop-target");
+  });
+  list.addEventListener("dragleave", () => list.classList.remove("drop-target"));
+  list.addEventListener("drop", e => {
+    e.preventDefault();
+    list.classList.remove("drop-target");
+    parseIds(e.dataTransfer.getData("text/plain"))
+      .forEach(id => delete assignments[id]);
+    saveToCloud();
+    rerender();
+  });
+})();
+
+/* --- 13. Print Schedule view --- */
+function escapeHtml(s) {
+  return String(s||"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function buildPrintHTML() {
+  const today = document.getElementById("todayLabel").textContent;
+  let html = `
+    <div class="preview-bar">
+      <strong>Print Preview</strong> — review the schedule below, then click Print.
+      <button onclick="window.print()">Print Now</button>
+      <button onclick="closePrintPreview()" style="background:#6b7280">Back to Scheduler</button>
+    </div>
+    <h1>LPH Catering — Delivery Schedule</h1>
+    <div class="meta-line">${escapeHtml(today)}</div>`;
+
+  // Top-line summary
+  const totalOrders = orders.length;
+  const assignedCount = Object.keys(assignments).length;
+  const unassigned = orders.filter(o => !assignments[o.id]);
+  const totalPax = orders.reduce((s, o) => s + o.pax, 0);
+  html += `<div class="summary-box">
+    <strong>Summary</strong> — ${totalOrders} orders, ${totalPax} total pax,
+    ${drivers.length} driver${drivers.length===1?"":"s"},
+    ${assignedCount} assigned, ${unassigned.length} unassigned.
+  </div>`;
+
+  // Per-driver sections
+  let firstDriver = true;
+  for (const d of drivers) {
+    const { groups } = planDriver(d.id);
+    if (groups.length === 0) continue;
+    const driverPax = groups.reduce((s, g) => s + g.totalPax, 0);
+    const driverOrders = groups.reduce((s, g) => s + g.items.length, 0);
+    const cls = "driver-section" + (firstDriver ? " first" : "");
+    firstDriver = false;
+    html += `<div class="${cls}">
+      <h2>${escapeHtml(d.name)}</h2>
+      <div class="driver-summary">${groups.length} stop${groups.length===1?"":"s"} · ${driverOrders} order${driverOrders===1?"":"s"} · ${driverPax} pax total · Day starts ${minToTime(groups[0].pickupAt)} (kitchen pickup) → first arrival ${minToTime(groups[0].arrive)}</div>`;
+
+    groups.forEach((g, i) => {
+      const stopHTML = renderStopForPrint(g, i + 1);
+      html += stopHTML;
+      // Travel line to next stop
+      if (i < groups.length - 1) {
+        const nextG = groups[i + 1];
+        const direct = TRAVEL_TIME[g.region]?.[nextG.region] ?? 30;
+        const isKitchen = nextG.viaKitchen;
+        const gap = nextG.arrive - g.leave;
+        html += `<div class="travel-line">
+          ↓ ${isKitchen ? "🍳 Return to kitchen, reload" : "🚐 Drive direct"} (${g.region} → ${nextG.region}, ~${direct} min direct travel; gap ${gap} min)
+        </div>`;
+      }
+    });
+    html += `</div>`;
+  }
+
+  // Unassigned section
+  if (unassigned.length > 0) {
+    html += `<div class="unassigned-section"><h2>⚠ Unassigned Orders (${unassigned.length})</h2>`;
+    unassigned.sort((a,b) => a.time.localeCompare(b.time)).forEach(o => {
+      html += `<div class="stop region-${o.region}">
+        <div class="stop-header">
+          <h3>${escapeHtml(o.time)} — ${o.pax} pax (${(TYPE_LABELS[o.type]||{tag:o.type}).tag}) <span style="color:#888;font-weight:normal">[${o.region}]</span></h3>
+          <div class="stop-times conflict-flag">NO DRIVER ASSIGNED</div>
+        </div>
+        <div class="stop-grid">
+          <div class="label">Contact</div><div class="value"><strong>${escapeHtml(o.contact)}</strong> · ${escapeHtml(o.phone)}</div>
+          <div class="label">Address</div><div class="value">${escapeHtml(o.address)}, <strong>${escapeHtml(o.postal)}</strong></div>
+        </div>
+        ${(o.menu||[]).length ? `<div class="menu-block"><strong>Menu:</strong><br>${o.menu.map((m,j)=>`${j+1}) ${escapeHtml(m)}`).join("<br>")}</div>` : ""}
+        ${o.notes ? `<div class="notes-block"><strong>Notes:</strong> ${escapeHtml(o.notes)}</div>` : ""}
+      </div>`;
+    });
+    html += `</div>`;
+  }
+
+  // No-driver-assigned-yet
+  if (drivers.every(d => planDriver(d.id).groups.length === 0) && unassigned.length === 0) {
+    html += `<p style="text-align:center;color:#888;margin-top:40px">No orders scheduled.</p>`;
+  }
+
+  return html;
+}
+
+function renderStopForPrint(g, stopNum) {
+  const items = g.items;
+  const isStack = items.length > 1;
+  const arriveT = minToTime(g.arrive);
+  const serveT  = minToTime(g.serve);
+  const leaveT  = minToTime(g.leave);
+  const pickupT = minToTime(g.pickupAt);
+  const types   = g.types.map(t => (TYPE_LABELS[t]||{tag:t}).tag).join(" + ");
+  const first   = items[0].o;
+
+  // Worst freshness
+  const worstFresh = items.some(x=>x.freshness==="bad") ? "bad" : (items.some(x=>x.freshness==="warn") ? "warn" : "ok");
+  const freshClass = worstFresh === "bad" ? "freshness-bad" : (worstFresh === "warn" ? "freshness-warn" : "");
+  const maxVan = Math.min(...items.map(x => MAX_VAN_MIN[x.o.type] || 90));
+  const longest = Math.max(...items.map(x => x.vanMinutes));
+
+  // Pax breakdown
+  const paxBreakdown = isStack
+    ? items.map(x => `${x.o.pax} pax ${(TYPE_LABELS[x.o.type]||{tag:x.o.type}).tag}`).join(" + ")
+    : `${g.totalPax} pax ${types}`;
+
+  // Build menu (combined or per-order)
+  let menuHTML = "";
+  if (isStack) {
+    menuHTML = items.map(x => `
+      <div style="margin-top:6px"><strong>${escapeHtml(x.o.contact)} — ${x.o.pax} pax ${(TYPE_LABELS[x.o.type]||{tag:x.o.type}).tag}:</strong>
+      <div class="menu-block" style="margin-top:2px">
+        ${(x.o.menu||[]).map((m,j)=>`${j+1}) ${escapeHtml(m)}`).join("<br>") || "(no menu items)"}
+        ${x.o.notes ? `<br><em>Notes: ${escapeHtml(x.o.notes)}</em>` : ""}
+      </div>
+      </div>`).join("");
+  } else {
+    menuHTML = `<div class="menu-block">
+      <strong>Menu:</strong><br>
+      ${(first.menu||[]).map((m,j)=>`${j+1}) ${escapeHtml(m)}`).join("<br>") || "(no menu items)"}
+    </div>
+    ${first.notes ? `<div class="notes-block"><strong>Notes:</strong> ${escapeHtml(first.notes)}</div>` : ""}`;
+  }
+
+  return `<div class="stop region-${g.region}">
+    <div class="stop-header">
+      <h3>Stop ${stopNum}: ${serveT} — ${paxBreakdown} <span style="color:#888;font-weight:normal">[${g.region}]</span>
+        ${isStack ? `<span style="background:#dbeafe; color:#1e40af; padding:1px 6px; border-radius:8px; font-size:9pt; margin-left:4px">×${items.length} combined</span>` : ""}
+      </h3>
+      <div class="stop-times">
+        Arrive <strong>${arriveT}</strong> → Serve <strong>${serveT}</strong> → Leave <strong>${leaveT}</strong>
+        ${g.conflict ? `<br><span class="conflict-flag">⚠ ${escapeHtml(g.conflictReason)}</span>` : ""}
+      </div>
+    </div>
+    <div class="stop-grid">
+      <div class="label">Contact</div>
+      <div class="value">
+        ${isStack
+          ? items.map(x=>`<div><strong>${escapeHtml(x.o.contact)}</strong> · ${escapeHtml(x.o.phone)}</div>`).join("")
+          : `<strong>${escapeHtml(first.contact)}</strong> · ${escapeHtml(first.phone)}`}
+      </div>
+      <div class="label">Address</div>
+      <div class="value">${escapeHtml(g.address)}, <strong>${escapeHtml(g.postal)}</strong></div>
+      <div class="label">Pickup at</div>
+      <div class="value">
+        <strong>${pickupT}</strong>
+        ${g.viaKitchen ? "(kitchen — fresh load)" : (stopNum > 1 ? "(carried from previous stop)" : "(kitchen — first pickup of day)")}
+      </div>
+      <div class="label">Time in van</div>
+      <div class="value ${freshClass}">
+        ${longest} min ${worstFresh === "ok" ? "✓" : (worstFresh === "warn" ? `⚠ near limit (max ${maxVan} min for this type)` : `⚠⚠ EXCEEDS LIMIT of ${maxVan} min — food may be stale`)}
+      </div>
+    </div>
+    ${menuHTML}
+  </div>`;
+}
+
+function openPrintSchedule() {
+  const pv = document.getElementById("printView");
+  pv.innerHTML = buildPrintHTML();
+  pv.classList.add("preview");
+  pv.scrollTop = 0;
+}
+function closePrintPreview() {
+  const pv = document.getElementById("printView");
+  pv.classList.remove("preview");
+  pv.innerHTML = "";
+}
+
+/* --- 14. Re-render everything --- */
+function rerender() {
+  renderOrderList();
+  renderTimeline();
+}
+
+/* --- 15. Initial load. ---
+   1. Set up the header date label.
+   2. If localStorage has data for today, restore it.
+   3. Always merge in any canteens applicable to today (so editing the
+      CANTEENS list adds new entries without losing prior assignments).
+   4. If nothing was saved, also load the default drivers so the page
+      isn't empty. */
+updateDateLabel();
+const _saved = loadFromLocal();
+if (_saved) {
+  applyState(_saved);
+} else {
+  orders.length = 0;       // clear the SAMPLE_ORDERS that seed orders[]
+  drivers.length = 0;
+  getDefaultDrivers().forEach(d => drivers.push(d));
+}
+mergeCanteensForDate(SCHEDULE_DATE);
+rerender();
+
+/* --- 16. Page-wide drag-and-drop for PDF upload ---
+   Drop a PDF anywhere on the page → import it. We tell file vs. order-card
+   apart by checking whether dataTransfer.files contains a real file. */
+(function setupPdfDragDrop() {
+  // Visual overlay shown while a file is being dragged over the page
+  const overlay = document.createElement("div");
+  overlay.id = "pdfDropOverlay";
+  overlay.innerHTML = `
+    <div style="background:white; padding:30px 50px; border-radius:14px; border:3px dashed var(--primary); font-size:18px; color:var(--primary); font-weight:600; text-align:center">
+      📥 Drop the PDF or photo here<br>
+      <span style="font-size:13px; color:#555; font-weight:normal">…to import the day's orders (PDF / JPG / PNG)</span>
+    </div>`;
+  Object.assign(overlay.style, {
+    position: "fixed", inset: "0",
+    background: "rgba(200,16,46,0.08)",
+    display: "none", alignItems: "center", justifyContent: "center",
+    zIndex: 9500, pointerEvents: "none",
+  });
+  document.body.appendChild(overlay);
+
+  let dragDepth = 0;
+  function isFileDrag(e) {
+    return e.dataTransfer && e.dataTransfer.types &&
+           Array.from(e.dataTransfer.types).includes("Files");
+  }
+
+  window.addEventListener("dragenter", (e) => {
+    if (!isFileDrag(e)) return;
+    dragDepth++;
+    overlay.style.display = "flex";
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (!isFileDrag(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) overlay.style.display = "none";
+  });
+  window.addEventListener("drop", (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    overlay.style.display = "none";
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file) return;
+    processUploadedFile(file).catch(err => {
+      console.error(err);
+      alert("Failed to read file: " + (err.message || err));
+    });
+  });
+})();
+</script>
+</body>
+</html>

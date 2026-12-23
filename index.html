@@ -449,6 +449,21 @@
   }
   .modal h2 { margin-top: 0; }
   .modal .menu-list { background: #f9fafb; padding: 10px 14px; border-radius: 6px; font-size: 13px; }
+  .order-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+  .order-form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .order-form label.wide { grid-column: 1 / -1; }
+  .order-form input, .order-form select, .order-form textarea {
+    font: inherit; font-size: 14px; color: var(--text); font-weight: 400;
+    padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: white;
+  }
+  .order-form textarea { resize: vertical; min-height: 64px; }
+  .order-form input:focus, .order-form select:focus, .order-form textarea:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+  .form-error { grid-column: 1 / -1; background: #fef2f2; color: #b91c1c; padding: 8px 10px; border-radius: 6px; font-size: 13px; display: none; }
+  .form-error.show { display: block; }
+  .modal-actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+  .modal-actions .modal-close { margin-top: 0; }
+  .btn-plain { background: white; color: var(--text); border: 1px solid var(--border); padding: 8px 16px; border-radius: 6px; cursor: pointer; }
+  .btn-danger { background: white; color: #dc2626; border: 1px solid #dc2626; padding: 8px 16px; border-radius: 6px; cursor: pointer; margin-left: auto; }
   .modal-close {
     background: var(--primary); color: white; border: none; padding: 8px 16px;
     border-radius: 6px; cursor: pointer; margin-top: 10px;
@@ -661,6 +676,7 @@
   <div class="panel">
     <div class="panel-header">
       <span>Unassigned Orders (<span id="unassignedCount">0</span>)</span>
+      <button onclick="openOrderForm(null)" title="Add an order by hand" style="background:var(--primary); color:white; border:none; padding:5px 10px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer">+ Add Order</button>
     </div>
     <div class="filter-bar" id="filterBar">
       <button data-filter="all" class="active">All</button>
@@ -2658,10 +2674,131 @@ function showOrderModal(orderId) {
       ${(o.menu || []).map((m,i) => `${i+1}) ${escapeHtml(m)}`).join("<br>")}
     </div>
     ${o.notes ? `<h3 style="margin-bottom:6px">Notes</h3><div class="menu-list">${escapeHtml(o.notes)}</div>` : ""}
-    <button class="modal-close" onclick="closeModal()">Close</button>
+    <div class="modal-actions">
+      <button class="modal-close" onclick="closeModal()">Close</button>
+      <button class="btn-plain" onclick="openOrderForm(${o.id})">✎ Edit order</button>
+      ${o.isCanteen ? "" : `<button class="btn-danger" onclick="deleteOrder(${o.id})">Delete order</button>`}
+    </div>
   `;
   document.getElementById("modalBackdrop").classList.add("show");
 }
+/* ---------------- ADD / EDIT / DELETE AN ORDER ----------------
+   openOrderForm(null) adds a new order; openOrderForm(id) edits one.
+   Used to enter phone/WhatsApp orders by hand and to correct anything the
+   PDF or photo reader got wrong. */
+const REGIONS = ["East", "West", "Central", "North", "South"];
+
+function openOrderForm(orderId) {
+  const existing = orderId === null ? null : orders.find(x => x.id === orderId);
+  if (orderId !== null && !existing) return;
+  const o = existing || { time: "11:30", pax: "", type: "S.Buf", contact: "", phone: "", address: "", postal: "", menu: [], notes: "" };
+  const typeOpts = Object.keys(TYPE_LABELS).map(k =>
+    `<option value="${escapeAttr(k)}" ${k === o.type ? "selected" : ""}>${escapeHtml(TYPE_LABELS[k].tag)} (${escapeHtml(k)})</option>`).join("");
+  const regionOpts = `<option value="" ${o.regionManual ? "" : "selected"}>Auto (from postal code)</option>` +
+    REGIONS.map(r => `<option value="${r}" ${o.regionManual && o.region === r ? "selected" : ""}>${r}</option>`).join("");
+  const idArg = existing ? existing.id : "null";
+
+  document.getElementById("modalContent").innerHTML = `
+    <h2>${existing ? "Edit order" : "Add order"}</h2>
+    ${existing && existing.isCanteen ? `<p style="margin:0 0 10px; padding:8px 10px; background:#fffbeb; border-radius:6px; font-size:13px">🏢 Recurring canteen meal — changes here apply to <strong>this date only</strong>.</p>` : ""}
+    <form class="order-form" onsubmit="saveOrderForm(${idArg}); return false;">
+      <label>Serve time
+        <input type="time" id="of_time" value="${escapeAttr(o.time)}" required>
+      </label>
+      <label>Pax
+        <input type="number" id="of_pax" min="1" step="1" value="${escapeAttr(o.pax)}" required>
+      </label>
+      <label>Type
+        <select id="of_type">${typeOpts}</select>
+      </label>
+      <label>Region
+        <select id="of_region">${regionOpts}</select>
+      </label>
+      <label>Contact name
+        <input type="text" id="of_contact" value="${escapeAttr(o.contact)}">
+      </label>
+      <label>Phone
+        <input type="text" id="of_phone" value="${escapeAttr(o.phone)}">
+      </label>
+      <label class="wide">Address
+        <input type="text" id="of_address" value="${escapeAttr(o.address)}">
+      </label>
+      <label>Postal code
+        <input type="text" id="of_postal" inputmode="numeric" maxlength="6" value="${escapeAttr(o.postal)}">
+      </label>
+      <label class="wide">Menu (one item per line)
+        <textarea id="of_menu" rows="5">${escapeHtml((o.menu || []).join("\n"))}</textarea>
+      </label>
+      <label class="wide">Notes
+        <textarea id="of_notes" rows="2">${escapeHtml(o.notes)}</textarea>
+      </label>
+      <div class="form-error" id="of_error"></div>
+      <div class="modal-actions" style="grid-column:1 / -1; margin-top:4px">
+        <button type="submit" class="modal-close">${existing ? "Save changes" : "Add order"}</button>
+        <button type="button" class="btn-plain" onclick="${existing ? `showOrderModal(${existing.id})` : "closeModal()"}">Cancel</button>
+      </div>
+    </form>`;
+  document.getElementById("modalBackdrop").classList.add("show");
+  const first = document.getElementById(existing ? "of_time" : "of_contact");
+  if (first) first.focus();
+}
+
+function saveOrderForm(orderId) {
+  const val = id => document.getElementById(id).value.trim();
+  const fail = msg => {
+    const e = document.getElementById("of_error");
+    e.textContent = msg; e.classList.add("show");
+  };
+  const time = val("of_time");
+  const pax  = parseInt(val("of_pax"), 10);
+  const postal = val("of_postal");
+  const address = val("of_address");
+  const contact = val("of_contact");
+  if (!/^\d{2}:\d{2}$/.test(time))      return fail("Enter the serve time.");
+  if (!(pax > 0))                        return fail("Pax must be a number above 0.");
+  if (postal && !/^\d{6}$/.test(postal)) return fail("Postal code must be 6 digits (or leave it blank).");
+  if (!contact && !address)              return fail("Enter a contact name or an address so the order can be recognised.");
+
+  const manualRegion = val("of_region");
+  if (!postal && !manualRegion)          return fail("Without a postal code, pick the region yourself.");
+
+  const fields = {
+    time, pax, type: val("of_type"),
+    contact, phone: val("of_phone"), address, postal,
+    menu:  document.getElementById("of_menu").value.split("\n").map(x => x.trim()).filter(Boolean),
+    notes: val("of_notes"),
+    region: manualRegion || regionOverrides[postal] || getRegion(postal),
+    regionManual: !!manualRegion,
+  };
+
+  if (orderId === null) {
+    const nextId = Math.max(0, ...orders.map(o => o.id)) + 1;
+    orders.push({ id: nextId, ...fields });
+  } else {
+    const o = orders.find(x => x.id === orderId);
+    if (!o) return closeModal();
+    Object.assign(o, fields);
+  }
+  saveToCloud();
+  rerender();
+  closeModal();
+}
+
+function deleteOrder(orderId) {
+  const o = orders.find(x => x.id === orderId);
+  if (!o) return;
+  if (!confirm(`Delete the ${o.time} order for ${o.contact || o.address} (${o.pax} pax)?\n\nYou can bring it back with Undo.`)) return;
+  orders.splice(orders.indexOf(o), 1);
+  delete assignments[orderId];
+  saveToCloud();
+  rerender();
+  closeModal();
+}
+
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeModal();
+});
+
 function closeModal() {
   document.getElementById("modalBackdrop").classList.remove("show");
 }

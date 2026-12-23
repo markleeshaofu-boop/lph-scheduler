@@ -142,11 +142,11 @@
     color: white;
     font-weight: 600;
   }
-  .region-East    { background: var(--east); }
-  .region-West    { background: var(--west); }
-  .region-Central { background: var(--central); }
-  .region-North   { background: var(--north); }
-  .region-South   { background: var(--south); }
+  .region-pill.region-East { background: var(--east); }
+  .region-pill.region-West { background: var(--west); }
+  .region-pill.region-Central { background: var(--central); }
+  .region-pill.region-North { background: var(--north); }
+  .region-pill.region-South { background: var(--south); }
 
   /* Canteen + halal badges */
   .canteen-pill {
@@ -235,7 +235,7 @@
   .timeline-hours {
     grid-column: 2 / 3;
     display: grid;
-    grid-template-columns: repeat(17, 1fr); /* 5am to 10pm = 17 hours */
+    grid-template-columns: repeat(var(--day-hours, 19), 1fr); /* set from DAY_START_H / DAY_END_H */
     border-bottom: 1px solid var(--border);
     background: #fafbfc;
     position: sticky;
@@ -304,9 +304,9 @@
     background: repeating-linear-gradient(
       to right,
       transparent 0,
-      transparent calc(100% / 17 - 1px),
-      #eef0f4 calc(100% / 17 - 1px),
-      #eef0f4 calc(100% / 17)
+      transparent calc(100% / var(--day-hours, 19) - 1px),
+      #eef0f4 calc(100% / var(--day-hours, 19) - 1px),
+      #eef0f4 calc(100% / var(--day-hours, 19))
     );
   }
   .driver-row.drop-target {
@@ -686,10 +686,11 @@
       <strong>Drivers:</strong>
       <input type="text" id="newDriverName" placeholder="Add driver name" style="flex:1; max-width:200px" />
       <button onclick="addDriver()">+ Add Driver</button>
-      <button class="secondary" onclick="autoAssign()">Auto-Assign by Region</button>
+      <button class="secondary" id="undoBtn" onclick="undo()" title="Undo the last change (Cmd/Ctrl+Z)" disabled>↶ Undo</button>
+      <button class="secondary" onclick="autoAssign()" title="Places the unassigned orders. Orders you already assigned stay where they are.">Auto-Assign Unassigned</button>
       <button class="secondary" onclick="clearAssignments()">Clear Assignments</button>
       <button class="secondary" onclick="clearAllData()" style="border-color:#dc2626; color:#dc2626">Reset Day</button>
-      <button class="secondary" onclick="resetDriverPrefs()" title="Restore original 6 drivers + 06:00-18:00 hours" style="border-style:dashed">Restore Default Drivers</button>
+      <button class="secondary" onclick="resetDriverPrefs()" title="Restore original 6 drivers + 04:00-19:00 hours" style="border-style:dashed">Restore Default Drivers</button>
       <span style="margin-left:auto; color:var(--muted); font-size:12px;">
         Faded part = setup time. 🚐 = carry food / 🍳 = via kitchen (click chip to toggle).
       </span>
@@ -1089,13 +1090,22 @@ const TYPE_LABELS = {
    have ever been saved (i.e. brand-new browser).  Once you edit a driver
    (click their name), the new name + hours are saved to a separate
    localStorage key — they survive Reset Day. */
+/* Default working hours for a new driver. Breakfast runs leave the kitchen
+   before 5am (a 06:00 buffet needs arrival at 05:15), so the day starts at 4. */
+const DEFAULT_START_HOUR = 4;
+const DEFAULT_END_HOUR   = 19;
+/* Hours shown on the timeline: 4am up to 11pm, so the 22:00 supper fits. */
+const DAY_START_H = 4;
+const DAY_END_H   = 23;
+document.documentElement.style.setProperty("--day-hours", DAY_END_H - DAY_START_H);
+
 const FACTORY_DRIVERS = [
-  { id: "d1", name: "Zhong Yu",  startHour: 6, endHour: 18 },
-  { id: "d2", name: "Xue Hui",   startHour: 6, endHour: 18 },
-  { id: "d3", name: "Wang Jian", startHour: 6, endHour: 18 },
-  { id: "d4", name: "Jin Qi",    startHour: 6, endHour: 18 },
-  { id: "d5", name: "Han Yu",    startHour: 6, endHour: 18 },
-  { id: "d6", name: "Lu Wei",    startHour: 6, endHour: 18 },
+  { id: "d1", name: "Zhong Yu",  startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR },
+  { id: "d2", name: "Xue Hui",   startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR },
+  { id: "d3", name: "Wang Jian", startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR },
+  { id: "d4", name: "Jin Qi",    startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR },
+  { id: "d5", name: "Han Yu",    startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR },
+  { id: "d6", name: "Lu Wei",    startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR },
 ];
 const DRIVER_PREFS_KEY = "lph-driver-prefs";
 
@@ -1146,7 +1156,11 @@ let unsubFn       = null;       // unsubscribe from Firestore listener
    header date picker can change it. We keep it as a `let` so updates work,
    and never bake it into other constants — every read goes through this
    variable so date switches are reflected immediately. */
-let SCHEDULE_DATE = new Date().toISOString().substring(0, 10);  // "YYYY-MM-DD"
+function localDateStr(d) {
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+/* Local (Singapore) date — toISOString() is UTC and gives yesterday before 8am. */
+let SCHEDULE_DATE = localDateStr(new Date());  // "YYYY-MM-DD"
 
 function setSyncStatus(text, color) {
   const el = document.getElementById("syncStatus");
@@ -1243,7 +1257,56 @@ function applyState(data) {
   routeMode   = data.routeMode || {};
 }
 
+/* ---------------- UNDO ----------------
+   Every change ends in saveToCloud(), so that is where we remember the
+   state as it was BEFORE the change. Undo pops the last remembered state. */
+const UNDO_LIMIT = 50;
+let undoStack = [];
+let lastSnapshot = null;
+function snapshotState() {
+  return JSON.stringify({ orders, drivers, assignments, routeMode });
+}
+function resetUndo() {
+  undoStack = [];
+  lastSnapshot = snapshotState();
+  updateUndoButton();
+}
+function recordUndo() {
+  const now = snapshotState();
+  if (lastSnapshot !== null && now !== lastSnapshot) {
+    undoStack.push(lastSnapshot);
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  }
+  lastSnapshot = now;
+  updateUndoButton();
+}
+function updateUndoButton() {
+  const b = document.getElementById("undoBtn");
+  if (!b) return;
+  b.disabled = undoStack.length === 0;
+  b.style.opacity = b.disabled ? "0.45" : "1";
+  b.style.cursor  = b.disabled ? "default" : "pointer";
+}
+function undo() {
+  if (undoStack.length === 0) return;
+  const prev = undoStack.pop();
+  applyState(JSON.parse(prev));
+  lastSnapshot = prev;
+  if (drivers.length) saveDriverPrefs();
+  saveToCloud();
+  rerender();
+}
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;   // let text fields undo typing
+    e.preventDefault();
+    undo();
+  }
+});
+
 function saveToCloud() {
+  recordUndo();
   // Always persist to localStorage so the planner's work survives reloads.
   if (saveEnabled) saveToLocal();
 
@@ -1344,6 +1407,7 @@ function changeScheduleDate(newDate) {
     });
   }
   updateDateLabel();
+  resetUndo();
   saveToCloud();
   rerender();
 }
@@ -1911,13 +1975,13 @@ function orderCardHTML(o) {
   return `
     <div class="order-card region-${o.region} ${o.isCanteen ? "is-canteen" : ""}" draggable="true" data-id="${o.id}">
       <div>
-        <span class="order-time">${o.time}</span>
+        <span class="order-time">${escapeHtml(o.time)}</span>
         <span class="order-tag ${t.cls}">${t.tag}</span>
         <span class="region-pill region-${o.region}">${o.region}</span>
         ${canteenBadge}${halalBadge}
       </div>
-      <div style="margin-top:4px"><span class="order-pax">${o.pax} pax</span> — ${o.contact}</div>
-      <div class="order-meta">${o.address}, ${o.postal}</div>
+      <div style="margin-top:4px"><span class="order-pax">${o.pax} pax</span> — ${escapeHtml(o.contact)}</div>
+      <div class="order-meta">${escapeHtml(o.address)}, ${escapeHtml(o.postal)}</div>
     </div>`;
 }
 
@@ -1925,9 +1989,9 @@ function orderCardHTML(o) {
 function renderTimeline() {
   const tl = document.getElementById("timeline");
 
-  // Hour header (5am — 10pm)
+  // Hour header
   const hours = [];
-  for (let h = 5; h <= 21; h++) hours.push(h);
+  for (let h = DAY_START_H; h < DAY_END_H; h++) hours.push(h);
   let html = `<div class="driver-label" style="background:#f3f4f6">Driver</div>
               <div class="timeline-hours">
                 ${hours.map(h => `<div class="hr">${formatHour(h)}</div>`).join("")}
@@ -1935,8 +1999,8 @@ function renderTimeline() {
 
   // One row per driver
   drivers.forEach(d => {
-    const sH = d.startHour ?? 6;
-    const eH = d.endHour   ?? 18;
+    const sH = d.startHour ?? DEFAULT_START_HOUR;
+    const eH = d.endHour   ?? DEFAULT_END_HOUR;
     const hoursLabel = `${String(sH).padStart(2,"0")}:00 – ${String(eH).padStart(2,"0")}:00`;
     html += `<div class="driver-label">
       <div style="flex:1; min-width:0">
@@ -1946,8 +2010,8 @@ function renderTimeline() {
       <button class="remove-driver" title="Remove driver" onclick="removeDriver('${d.id}')">✕</button>
     </div>`;
     // Off-duty bands behind the timeline blocks
-    const dayStart = 5 * 60;
-    const dayEnd   = 22 * 60;
+    const dayStart = DAY_START_H * 60;
+    const dayEnd   = DAY_END_H * 60;
     const totalMin = dayEnd - dayStart;
     const startMin = sH * 60;
     const endMin   = eH * 60;
@@ -2098,12 +2162,12 @@ function planDriver(driverId) {
      is flagged as a conflict so the planner notices. */
   const driverObj = drivers.find(d => d.id === driverId);
   if (driverObj) {
-    const startMin = (driverObj.startHour ?? 0) * 60;
-    const endMin   = (driverObj.endHour   ?? 24) * 60;
+    const startMin = (driverObj.startHour ?? DEFAULT_START_HOUR) * 60;
+    const endMin   = (driverObj.endHour   ?? DEFAULT_END_HOUR) * 60;
     groups.forEach(g => {
       if (g.arrive < startMin || g.leave > endMin) {
         g.conflict = true;
-        const hrs = `${String(driverObj.startHour ?? 6).padStart(2,"0")}:00–${String(driverObj.endHour ?? 18).padStart(2,"0")}:00`;
+        const hrs = `${String(driverObj.startHour ?? DEFAULT_START_HOUR).padStart(2,"0")}:00–${String(driverObj.endHour ?? DEFAULT_END_HOUR).padStart(2,"0")}:00`;
         const reason = `Outside working hours (${hrs})`;
         g.conflictReason = g.conflictReason ? g.conflictReason + " | " + reason : reason;
       }
@@ -2159,8 +2223,8 @@ function planDriver(driverId) {
 
 function blocksForDriverHTML(driverId) {
   const { groups } = planDriver(driverId);
-  const dayStart = 5 * 60;
-  const dayEnd   = 22 * 60;
+  const dayStart = DAY_START_H * 60;
+  const dayEnd   = DAY_END_H * 60;
   const totalMin = dayEnd - dayStart;
 
   /* Render one block per GROUP. If multiple groups overlap on this driver,
@@ -2203,7 +2267,7 @@ function blocksForDriverHTML(driverId) {
     if (isOverlap) reasons.push(`⚠ ${N} deliveries to DIFFERENT addresses overlap on this driver — click for details`);
     if (g.conflict) reasons.push("⚠ " + g.conflictReason);
     if (g.freshness !== "ok") reasons.push(`🌡 Food has been in van too long for at least one order in this trip`);
-    const tip = reasons.length ? `title="${reasons.join(" | ").replace(/"/g,'&quot;')}"` : "";
+    const tip = reasons.length ? `title="${escapeHtml(reasons.join(" | "))}"` : "";
 
     const types         = g.types.map(t => (TYPE_LABELS[t]||{tag:t}).tag).join("+");
     const stackBadge    = isSameVenueStack
@@ -2217,8 +2281,8 @@ function blocksForDriverHTML(driverId) {
     const ownIdsCSV     = g.items.map(x => x.o.id).join(",");
     const clusterIdsCSV = (g.overlapClusterIds || g.items.map(x => x.o.id)).join(",");
     const contactLbl    = isSameVenueStack
-      ? `${g.contact} <span style="opacity:.85">+${g.items.length - 1} more</span>`
-      : g.contact;
+      ? `${escapeHtml(g.contact)} <span style="opacity:.85">+${g.items.length - 1} more</span>`
+      : escapeHtml(g.contact);
     const serveTimes    = isSameVenueStack
       ? [...new Set(g.items.map(x => x.o.time))].join("/")
       : firstItem.o.time;
@@ -2239,7 +2303,7 @@ function blocksForDriverHTML(driverId) {
         ${overlapBadge}
         <button class="unassign-x" onclick="event.stopPropagation(); unassignGroup('${ownIdsCSV}')" title="Unassign">✕</button>
         <div class="label-line">${canteenIcon}${serveTimes} • ${g.totalPax}px ${types}${stackBadge} ${freshIcon}</div>
-        <div class="meta-line">${contactLbl} — ${g.address.split(",")[0]}</div>
+        <div class="meta-line">${contactLbl} — ${escapeHtml(String(g.address || "").split(",")[0])}</div>
       </div>`;
   }).join("");
 
@@ -2294,7 +2358,7 @@ function addDriver() {
   const input = document.getElementById("newDriverName");
   const name = input.value.trim();
   if (!name) { alert("Type a driver name first"); return; }
-  drivers.push({ id: "d" + Date.now(), name, startHour: 6, endHour: 18 });
+  drivers.push({ id: "d" + Date.now(), name, startHour: DEFAULT_START_HOUR, endHour: DEFAULT_END_HOUR });
   input.value = "";
   saveDriverPrefs();
   saveToCloud();
@@ -2312,12 +2376,12 @@ function editDriver(id) {
   if (!d) return;
   const newName = prompt("Driver name:", d.name);
   if (newName === null) return;          // user cancelled
-  const cur = `${String(d.startHour ?? 6).padStart(2,"0")}:00-${String(d.endHour ?? 18).padStart(2,"0")}:00`;
-  const newHours = prompt("Working hours (24-h, e.g. 06:00-18:00):", cur);
+  const cur = `${String(d.startHour ?? DEFAULT_START_HOUR).padStart(2,"0")}:00-${String(d.endHour ?? DEFAULT_END_HOUR).padStart(2,"0")}:00`;
+  const newHours = prompt("Working hours (24-h, e.g. 04:00-19:00):", cur);
   if (newHours === null) return;
   const m = newHours.match(/^(\d{1,2})(?::\d{0,2})?\s*[-–to]+\s*(\d{1,2})(?::\d{0,2})?$/i);
   if (!m) {
-    alert("Couldn't parse hours. Format: 06:00-18:00 (or just 6-18). No change made.");
+    alert("Couldn't parse hours. Format: 04:00-19:00 (or just 4-19). No change made.");
     return;
   }
   const sH = Math.max(0, Math.min(24, parseInt(m[1], 10)));
@@ -2332,10 +2396,10 @@ function editDriver(id) {
 }
 
 /* Restore the original 6 drivers (Zhong Yu, Xue Hui, Wang Jian, Jin Qi,
-   Han Yu, Lu Wei at 06:00-18:00). Useful if the planner wants to undo
+   Han Yu, Lu Wei at 04:00-19:00). Useful if the planner wants to undo
    custom changes. */
 function resetDriverPrefs() {
-  if (!confirm("Reset driver list to factory defaults (6 drivers, 06:00-18:00)?\n\nYour edits to names and working hours will be lost. Today's order assignments stay.")) return;
+  if (!confirm("Reset driver list to factory defaults (6 drivers, 04:00-19:00)?\n\nYour edits to names and working hours will be lost. Today's order assignments stay.")) return;
   try { localStorage.removeItem(DRIVER_PREFS_KEY); } catch {}
   drivers.length = 0;
   FACTORY_DRIVERS.forEach(d => drivers.push({ ...d }));
@@ -2372,73 +2436,73 @@ function clearAssignments() {
 }
 
 /* --- 9. Smart auto-assign — respects setup, travel, handover, working
-   hours, and groups same-venue orders onto the SAME driver. --- */
+   hours, and groups same-venue orders onto the SAME driver.
+   Orders the planner has already assigned are KEPT where they are; only the
+   unassigned ones are placed, around the existing jobs. --- */
 function autoAssign() {
   if (drivers.length === 0) { alert("Add at least one driver first."); return; }
-  assignments = {};
 
-  // Track each driver's last job — region, leaveAt clock-time, and a copy
-  // of the last order (so we can detect same-venue stacking).
-  const last = {};
-  drivers.forEach(d => { last[d.id] = null; });
+  function jobFor(o) {
+    const serve = timeToMin(o.time);
+    return {
+      order: o, region: o.region,
+      arrive: serve - (SETUP_TIME[o.type] || 15),
+      leave:  serve + (HANDOVER_TIME[o.type] || 10),
+    };
+  }
 
-  const sorted = [...orders].sort((a, b) => a.time.localeCompare(b.time));
+  // Each driver's current jobs (from assignments already on the board).
+  const jobs = {};
+  drivers.forEach(d => { jobs[d.id] = []; });
+  orders.forEach(o => {
+    const did = assignments[o.id];
+    if (did && jobs[did]) jobs[did].push(jobFor(o));
+  });
+
+  const todo = orders.filter(o => !assignments[o.id] || !jobs[assignments[o.id]])
+                     .sort((a, b) => a.time.localeCompare(b.time));
   const unplaced = [];
+  let placed = 0;
 
-  for (const o of sorted) {
-    const serve  = timeToMin(o.time);
-    const setup  = SETUP_TIME[o.type] || 15;
-    const handov = HANDOVER_TIME[o.type] || 10;
-    const arrive = serve - setup;
-    const leave  = serve + handov;
+  for (const o of todo) {
+    const me = jobFor(o);
 
-    // (1) Same-venue stacking — if any driver's previous order is at the
-    // same venue/time as this one, attach to that driver as one combined trip.
-    let stackDriver = null;
-    for (const d of drivers) {
-      const prev = last[d.id];
-      if (prev && prev.order && sameVenue(prev.order, o)) { stackDriver = d; break; }
-    }
-    if (stackDriver) {
-      assignments[o.id] = stackDriver.id;
-      // last.leaveAt becomes the later of the two (combined trip leaves last)
-      const prev = last[stackDriver.id];
-      last[stackDriver.id] = {
-        region: o.region,
-        leaveAt: Math.max(prev.leaveAt, leave),
-        order: o,
-      };
-      continue;
-    }
+    // (1) Same-venue stacking — join the driver already going to this venue.
+    let chosen = drivers.find(d => jobs[d.id].some(j => sameVenue(j.order, o))) || null;
 
-    // (2) Standard scoring — pick the driver with lowest travel time who
-    //     is feasible (can reach in time AND order falls within their hours).
-    let bestDriver = null, bestScore = Infinity;
-    for (const d of drivers) {
-      // Working-hours hard constraint
-      const startMin = ((d.startHour ?? 0) | 0) * 60;
-      const endMin   = ((d.endHour   ?? 24) | 0) * 60;
-      if (arrive < startMin || leave > endMin) continue;
+    // (2) Otherwise pick the feasible driver with the least travel.
+    if (!chosen) {
+      let bestScore = Infinity;
+      for (const d of drivers) {
+        const startMin = (d.startHour ?? DEFAULT_START_HOUR) * 60;
+        const endMin   = (d.endHour   ?? DEFAULT_END_HOUR) * 60;
+        if (me.arrive < startMin || me.leave > endMin) continue;
 
-      const prev = last[d.id];
-      let score;
-      if (!prev) {
-        score = 0;
-      } else {
-        const travel = TRAVEL_TIME[prev.region]?.[o.region] ?? 30;
-        const earliestArrival = prev.leaveAt + travel;
-        if (earliestArrival > arrive) { score = Infinity; }
-        else {
-          const idle = arrive - earliestArrival;
-          score = travel + idle * 0.1;
+        // Must fit around EVERY job this driver already has.
+        let feasible = true, prev = null;
+        for (const j of jobs[d.id]) {
+          const before = j.leave + (TRAVEL_TIME[j.region]?.[me.region] ?? 30) <= me.arrive;
+          const after  = me.leave + (TRAVEL_TIME[me.region]?.[j.region] ?? 30) <= j.arrive;
+          if (!before && !after) { feasible = false; break; }
+          if (before && (!prev || j.leave > prev.leave)) prev = j;
         }
+        if (!feasible) continue;
+
+        let score = 0;
+        if (prev) {
+          const travel = TRAVEL_TIME[prev.region]?.[me.region] ?? 30;
+          score = travel + (me.arrive - prev.leave - travel) * 0.1;
+        } else if (jobs[d.id].length) {
+          score = TRAVEL_TIME[KITCHEN_REGION]?.[me.region] ?? 30;
+        }
+        if (score < bestScore) { bestScore = score; chosen = d; }
       }
-      if (score < bestScore) { bestScore = score; bestDriver = d; }
     }
 
-    if (bestDriver && bestScore !== Infinity) {
-      assignments[o.id] = bestDriver.id;
-      last[bestDriver.id] = { region: o.region, leaveAt: leave, order: o };
+    if (chosen) {
+      assignments[o.id] = chosen.id;
+      jobs[chosen.id].push(me);
+      placed++;
     } else {
       unplaced.push(o);
     }
@@ -2448,7 +2512,7 @@ function autoAssign() {
   rerender();
 
   if (unplaced.length > 0) {
-    alert(`Auto-assigned ${Object.keys(assignments).length} orders.\n\n${unplaced.length} order(s) could not be placed without a conflict — they're left in the unassigned list. You may need to add another driver, or accept a tight schedule and assign them manually:\n\n` +
+    alert(`Auto-assigned ${placed} order(s). Orders you had already assigned were left where they are.\n\n${unplaced.length} order(s) could not be placed without a conflict or fall outside every driver's working hours — they're left in the unassigned list. Add a driver, widen a driver's hours (click their name), or assign them manually:\n\n` +
       unplaced.map(o => `• ${o.time} — ${o.contact} (${o.region})`).join("\n"));
   }
 }
@@ -2539,7 +2603,7 @@ function showOrderModal(orderId) {
       const others = myGroup.items.filter(it => it.o.id !== o.id);
       lines.push(`<div style="padding:6px 10px; background:#eff6ff; border-radius:6px; margin-top:4px">
         🚚 <strong>Combined trip</strong> with ${others.length} other order(s) at this venue:
-        ${others.map(it => `<br>&nbsp;&nbsp;• ${it.o.time} — ${it.o.pax} pax ${(TYPE_LABELS[it.o.type]||{tag:it.o.type}).tag} (${it.o.contact})`).join("")}
+        ${others.map(it => `<br>&nbsp;&nbsp;• ${it.o.time} — ${it.o.pax} pax ${(TYPE_LABELS[it.o.type]||{tag:it.o.type}).tag} (${escapeHtml(it.o.contact)})`).join("")}
       </div>`);
     }
 
@@ -2550,7 +2614,7 @@ function showOrderModal(orderId) {
       const icon = me.freshness === "ok" ? "✅" : (me.freshness === "warn" ? "⚠" : "🌡⚠");
       lines.push(`<div style="padding:6px 10px; background:${bg}; border-radius:6px; margin-top:4px">
         ${icon} <strong>Food freshness</strong> — Loaded in van at <strong>${minToTime(me.pickupAt)}</strong>${me.viaKitchen ? " (fresh from kitchen)" : " (carried with previous trip)"}.
-        Time in van until serve: <strong>${me.vanMinutes} min</strong> (recommended max ${max} min for ${TYPE_LABELS[o.type].tag}).
+        Time in van until serve: <strong>${me.vanMinutes} min</strong> (recommended max ${max || 90} min for ${t.tag}).
       </div>`);
     }
 
@@ -2583,17 +2647,17 @@ function showOrderModal(orderId) {
   }
 
   document.getElementById("modalContent").innerHTML = `
-    <h2>${o.time} — ${o.pax} pax (${t.tag})</h2>
-    <p style="margin:4px 0"><strong>${o.contact}</strong> · ${o.phone}</p>
-    <p style="margin:4px 0">${o.address}, <strong>${o.postal}</strong> <span class="region-pill region-${o.region}">${o.region}</span></p>
+    <h2>${escapeHtml(o.time)} — ${o.pax} pax (${t.tag})</h2>
+    <p style="margin:4px 0"><strong>${escapeHtml(o.contact)}</strong> · ${escapeHtml(o.phone)}</p>
+    <p style="margin:4px 0">${escapeHtml(o.address)}, <strong>${escapeHtml(o.postal)}</strong> <span class="region-pill region-${o.region}">${o.region}</span></p>
     <p style="margin:4px 0; color:var(--muted)">Arrive by <strong>${arriveTime}</strong> (${setup} min setup) → serve <strong>${o.time}</strong> → can leave <strong>${leaveTime}</strong></p>
-    <p style="margin:4px 0">Assigned to: <strong>${driver ? driver.name : "— Unassigned —"}</strong></p>
+    <p style="margin:4px 0">Assigned to: <strong>${driver ? escapeHtml(driver.name) : "— Unassigned —"}</strong></p>
     ${neighbourInfo}
     <h3 style="margin-bottom:6px">Menu</h3>
     <div class="menu-list">
-      ${o.menu.map((m,i) => `${i+1}) ${m}`).join("<br>")}
+      ${(o.menu || []).map((m,i) => `${i+1}) ${escapeHtml(m)}`).join("<br>")}
     </div>
-    ${o.notes ? `<h3 style="margin-bottom:6px">Notes</h3><div class="menu-list">${o.notes}</div>` : ""}
+    ${o.notes ? `<h3 style="margin-bottom:6px">Notes</h3><div class="menu-list">${escapeHtml(o.notes)}</div>` : ""}
     <button class="modal-close" onclick="closeModal()">Close</button>
   `;
   document.getElementById("modalBackdrop").classList.add("show");
@@ -2826,6 +2890,7 @@ if (_saved) {
   getDefaultDrivers().forEach(d => drivers.push(d));
 }
 mergeCanteensForDate(SCHEDULE_DATE);
+resetUndo();
 rerender();
 
 /* --- 16. Page-wide drag-and-drop for PDF upload ---
